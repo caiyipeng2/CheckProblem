@@ -1,0 +1,125 @@
+// The only Node exit to the M1 Python package. Every invocation is
+// `python -m ai_test_agent` from the package root with `src` on PYTHONPATH, so
+// the CLI is reached without installing it and without shell quoting.
+//
+// Failures are reduced to fixed codes on purpose: child stdout/stderr may carry
+// model output, credentials or remote content, and must never reach a ledger
+// record or a group card.
+
+import { readFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
+
+import { run } from './runner.js';
+
+const DECISIONS = new Set(['approved', 'changes_requested', 'rejected']);
+
+function pythonPath(packageRoot) {
+  const own = join(packageRoot, 'src');
+  return process.env.PYTHONPATH ? `${own}${delimiter}${process.env.PYTHONPATH}` : own;
+}
+
+function required(value, name) {
+  if (typeof value !== 'string' || value === '') throw new Error(`m1-bridge: ${name} is required`);
+  return value;
+}
+
+export function createM1Bridge({ python, log, runImpl = run, readFile = readFileSync } = {}) {
+  if (!python || typeof python !== 'object') throw new Error('m1-bridge: python config is required');
+  const env = { PYTHONPATH: pythonPath(python.packageRoot) };
+
+  async function invoke(command, args, timeoutMs) {
+    const res = await runImpl(python.executable, ['-m', 'ai_test_agent', command, ...args], {
+      cwd: python.packageRoot,
+      env,
+      timeoutMs,
+    });
+    log?.info?.(`m1-bridge: ${command} exit ${res.code}`);
+    if (res.code === 124) return { ok: false, code: 'M1_TIMEOUT', exitCode: 124 };
+    if (res.code === 127) return { ok: false, code: 'M1_SPAWN_FAILED', exitCode: 127 };
+    if (res.code !== 0) return { ok: false, code: 'M1_EXIT', exitCode: res.code };
+    return { ok: true };
+  }
+
+  async function withOutput(command, args, output, timeoutMs) {
+    const result = await invoke(command, args, timeoutMs);
+    if (!result.ok) return result;
+    let raw;
+    try {
+      raw = readFile(output, 'utf8');
+    } catch {
+      return { ok: false, code: 'M1_OUTPUT_UNREADABLE' };
+    }
+    try {
+      return { ok: true, json: JSON.parse(raw) };
+    } catch {
+      return { ok: false, code: 'M1_OUTPUT_INVALID' };
+    }
+  }
+
+  return {
+    extractDocument({ input, outputDir }) {
+      return invoke('extract-document-m1', [required(input, 'input'), '--output-dir', required(outputDir, 'outputDir')],
+        python.extractTimeoutMs);
+    },
+
+    analyzeDocument({ input, outputDir, allowModel = false }) {
+      const args = [
+        required(input, 'input'),
+        '--output-dir',
+        required(outputDir, 'outputDir'),
+        '--provider-config',
+        required(python.providerConfig, 'providerConfig'),
+        ...(allowModel === true ? ['--allow-model'] : []),
+      ];
+      return invoke('analyze-document-m1', args, python.timeoutMs);
+    },
+
+    analyzeRules({ input, output }) {
+      return withOutput('analyze-m1', [required(input, 'input'), '--output', required(output, 'output')],
+        required(output, 'output'), python.timeoutMs);
+    },
+
+    importM1({ input, output }) {
+      return withOutput('import-m1', [required(input, 'input'), '--output', required(output, 'output')],
+        required(output, 'output'), python.timeoutMs);
+    },
+
+    async reviewM1({ input, output, reviewer, decision, comment }) {
+      if (!DECISIONS.has(decision)) throw new Error('M1_DECISION_INVALID');
+      return withOutput('review-m1', [
+        required(input, 'input'),
+        '--output',
+        required(output, 'output'),
+        '--reviewer',
+        required(reviewer, 'reviewer'),
+        '--decision',
+        decision,
+        '--comment',
+        required(comment, 'comment'),
+      ], required(output, 'output'), python.timeoutMs);
+    },
+
+    recordResult({ analysis, result, output }) {
+      const out = required(output, 'output');
+      return withOutput('record-m1-result', [
+        required(analysis, 'analysis'),
+        required(result, 'result'),
+        '--output',
+        out,
+      ], out, python.timeoutMs);
+    },
+
+    reportGaps({ input, defects, output }) {
+      const out = required(output, 'output');
+      const args = [required(input, 'input')];
+      if (defects !== undefined) args.push('--defects', required(defects, 'defects'));
+      args.push('--output', out);
+      return withOutput('report-m1-gaps', args, out, python.timeoutMs);
+    },
+
+    promoteM1({ input, output }) {
+      const out = required(output, 'output');
+      return withOutput('promote-m1', [required(input, 'input'), '--output', out], out, python.timeoutMs);
+    },
+  };
+}

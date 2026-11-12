@@ -42,5 +42,25 @@
         "fields": { "te": "刘学;", "currentOwner": "周俊;", "cc": "彭佩;" }
       }
     }
+  },
+  "m1": {
+    "enabled": false,
+    "allowedSenders": ["ou_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"],
+    "reviewers": ["ou_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"],
+    "python": {
+      "executable": "python",
+      "packageRoot": "E:/Ai-Test-Agent",
+      "providerConfig": "C:/Users/<你>/.checkproblem/m1-provider.json"
+    },
+    "model": { "allow": false },
+    "storeDir": "state/m1",
+    "tapd": {
+      "enabled": false,
+      "workspaces": {
+        "weapon": { "categoryId": -1, "type": "功能测试", "creator": "蔡逸鹏" }
+      },
+      "defectQuery": { "createdAfterDays": 30, "maxPages": 3 }
+    },
+    "doc": { "enabled": true, "folderToken": "", "ledgerTitle": "M1 分析台账" }
   }
 }

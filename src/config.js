@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve, isAbsolute } from 'node:path';
 import { normalizeProjects } from './projects.js';
 import { normalizeRequirements } from './requirement-config.js';
+import { normalizeM1 } from './m1-config.js';
 
 export { normalizeProjects } from './projects.js';
 
@@ -151,6 +152,9 @@ export function loadConfig(filePath) {
     analyze: analyze.attempts,
     root,
   });
+  // M1 references the same resolved projects and TAPD workspaces, so it is
+  // normalized after both exist.
+  const m1 = normalizeM1(raw.m1, { projects, tapd, root });
 
   return {
     ...DEFAULTS,
@@ -159,6 +163,7 @@ export function loadConfig(filePath) {
     ...(tapd ? { tapd } : {}),
     analyze,
     ...(requirements ? { requirements } : {}),
+    ...(m1 ? { m1 } : {}),
     repo,
     root,
     paths: {

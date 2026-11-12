@@ -104,7 +104,7 @@ function isMissingCommand(cmd, code, stdout, stderr) {
 
 const messageOf = (err) => (err instanceof Error ? err.message : String(err));
 
-export function run(cmd, args, { stdin, timeoutMs } = {}) {
+export function run(cmd, args, { stdin, timeoutMs, cwd, env } = {}) {
   // Quote before spawning: an unquotable argument is a programming error and
   // must surface as such rather than reach the shell.
   const useShell = cmd !== 'git';
@@ -121,6 +121,10 @@ export function run(cmd, args, { stdin, timeoutMs } = {}) {
         shell: useShell,
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe'],
+        // M1 runs `python -m ai_test_agent` from its package root and imports
+        // from `src/`, so the caller must be able to set both.
+        ...(cwd === undefined ? {} : { cwd }),
+        env: env === undefined ? process.env : { ...process.env, ...env },
       });
     } catch (err) {
       resolve({ code: SPAWN_ERROR_EXIT, stdout: '', stderr: messageOf(err) });

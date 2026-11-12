@@ -187,3 +187,55 @@ test('loadConfig attaches a normalized m1 block and leaves it absent otherwise',
   assert.equal(config.m1.enabled, false);
   assert.equal(config.m1.paths.dir, join(dir, 'state', 'm1'));
 });
+
+test('document hosts, auto senders and ingest limits are normalized', () => {
+  const raw = base();
+  raw.model = { allow: true };
+  raw.documentHosts = ['Hellowd.Feishu.CN', 'hellowd.feishu.cn'];
+  raw.auto = { enabled: true, senders: ['南柯', 'ou_dingke'] };
+  raw.ingest = { maxVideos: 1, framesPerVideo: 4 };
+
+  const m1 = normalizeM1(raw, options());
+
+  assert.deepEqual(m1.documentHosts, ['hellowd.feishu.cn']);
+  assert.deepEqual(m1.auto, { enabled: true, senders: ['南柯', 'ou_dingke'] });
+  assert.equal(m1.ingest.maxVideos, 1);
+  assert.equal(m1.ingest.framesPerVideo, 4);
+  assert.equal(m1.ingest.maxLinkedDocs, 3);
+  assert.equal(m1.ingest.ffmpeg, 'ffmpeg');
+});
+
+test('auto triggering requires model permission and a sender list', () => {
+  const noPermission = base();
+  noPermission.auto = { enabled: true, senders: ['南柯'] };
+  assertFieldError(() => normalizeM1(noPermission, options()), 'model.allow');
+
+  const noSenders = base();
+  noSenders.model = { allow: true };
+  noSenders.auto = { enabled: true, senders: [] };
+  assertFieldError(() => normalizeM1(noSenders, options()), 'senders');
+});
+
+test('document hosts must be bare hostnames', () => {
+  const raw = base();
+  raw.documentHosts = ['https://hellowd.feishu.cn'];
+  assertFieldError(() => normalizeM1(raw, options()), 'documentHosts');
+});
+
+test('loadConfig attaches default fault keywords and lets them be overridden', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'checkproblem-fault-config-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'config.json');
+
+  writeFileSync(file, JSON.stringify({ chatId: 'oc_chat', selfOpenId: 'ou_self' }));
+  const defaults = loadConfig(file).fault;
+  assert.ok(defaults.keywords.includes('崩溃'));
+  assert.ok(defaults.keywords.includes('未到账'));
+
+  writeFileSync(file, JSON.stringify({
+    chatId: 'oc_chat',
+    selfOpenId: 'ou_self',
+    fault: { keywords: ['卡死'] },
+  }));
+  assert.deepEqual(loadConfig(file).fault.keywords, ['卡死']);
+});

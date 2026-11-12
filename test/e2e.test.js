@@ -44,6 +44,7 @@ function setup() {
       chatId: 'oc_x',
       selfOpenId: 'ou_self',
       triggerKeyword: '蔡龙',
+    fault: { keywords: ['报错', '报错日志', '崩溃', '闪退', '卡死', '卡住', '黑屏', '白屏', '进不去', '打不开', '没反应', '未到账', '没到账', '丢失', '异常', 'bug', '故障', '复现', '掉线', '支付失败', '充值失败'] },
       confirmTimeoutSec: 600,
       contextMessages: 2,
       maxReplyChars: 4000,
@@ -121,12 +122,12 @@ test('trigger -> prompt -> confirm -> analysis reply (dry run)', async () => {
 
 test('second trigger while awaiting gets a busy notice instead of a second prompt', async () => {
   const h = setup();
-  h.setBatch([msg('om_1', 100, '蔡龙 问题一')]);
+  h.setBatch([msg('om_1', 100, '蔡龙 问题一 报错')]);
   await h.engine.tick();
 
   assert.equal(h.sent.length, 1);
 
-  h.setBatch([msg('om_1', 100, '蔡龙 问题一'), msg('om_2', 150, '蔡龙 问题二')]);
+  h.setBatch([msg('om_1', 100, '蔡龙 问题一 报错'), msg('om_2', 150, '蔡龙 问题二 报错')]);
   await h.engine.tick();
 
   assert.equal(h.sent.length, 2, 'the dropped question is told why');

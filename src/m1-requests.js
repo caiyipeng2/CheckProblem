@@ -1105,6 +1105,14 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
 
   return {
     handleMessage,
+    // The intent card opens the same document window as `M1分析`: the next
+    // link or file from this actor is analyzed without another command.
+    openWindow(actorId) {
+      if (!enabled || typeof actorId !== 'string' || actorId === '') return { ok: false };
+      const mode = modelAllowed ? 'analyze' : 'extract';
+      pending.set(actorId, { expiresAt: clock() + PENDING_TTL_MS, mode });
+      return { ok: true, mode };
+    },
     enqueue(event) {
       if (!enabled) return false;
       const value = parseAction(event);

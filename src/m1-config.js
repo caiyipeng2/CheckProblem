@@ -195,6 +195,52 @@ function normalizeLimits(raw) {
   };
 }
 
+const HOSTNAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
+
+function normalizeDocumentHosts(raw) {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) fail('documentHosts', 'must be an array of bare hostnames');
+  const hosts = raw.map((value) => {
+    const host = requiredString(value, 'documentHosts').toLowerCase();
+    if (host.length > 253 || !HOSTNAME.test(host)) {
+      fail('documentHosts', 'must be an array of bare hostnames');
+    }
+    return host;
+  });
+  return [...new Set(hosts)];
+}
+
+function normalizeAuto(raw, { modelAllowed }) {
+  if (raw === undefined) return { enabled: false, senders: [] };
+  if (!isPlainObject(raw)) fail('auto', 'must be an object');
+  const enabled = bool(raw.enabled, 'auto.enabled', false);
+  const senders = [...new Set(stringList(raw.senders, 'auto.senders', { allowEmpty: !enabled }))];
+  if (enabled && senders.length === 0) {
+    fail('auto.senders', 'must be a non-empty array of names or open_ids');
+  }
+  if (enabled && modelAllowed !== true) {
+    fail('model.allow', 'must be true when m1.auto.enabled is true');
+  }
+  return { enabled, senders };
+}
+
+function normalizeIngest(raw) {
+  if (raw === undefined) raw = {};
+  if (!isPlainObject(raw)) fail('ingest', 'must be an object');
+  return {
+    maxLinkedDocs: positiveInt(raw.maxLinkedDocs, 'ingest.maxLinkedDocs', 3),
+    maxLinkedChars: positiveInt(raw.maxLinkedChars, 'ingest.maxLinkedChars', 20_000),
+    maxSheetRows: positiveInt(raw.maxSheetRows, 'ingest.maxSheetRows', 200),
+    maxSheetCols: positiveInt(raw.maxSheetCols, 'ingest.maxSheetCols', 30),
+    maxAttachments: positiveInt(raw.maxAttachments, 'ingest.maxAttachments', 5),
+    maxAttachmentBytes: positiveInt(raw.maxAttachmentBytes, 'ingest.maxAttachmentBytes', 50 * 1024 * 1024),
+    maxVideos: positiveInt(raw.maxVideos, 'ingest.maxVideos', 2),
+    maxVideoBytes: positiveInt(raw.maxVideoBytes, 'ingest.maxVideoBytes', 100 * 1024 * 1024),
+    framesPerVideo: positiveInt(raw.framesPerVideo, 'ingest.framesPerVideo', 6),
+    ffmpeg: raw.ffmpeg === undefined ? 'ffmpeg' : requiredString(raw.ffmpeg, 'ingest.ffmpeg'),
+  };
+}
+
 export function normalizeM1(raw, { projects, tapd, root, exists = existsSync } = {}) {
   if (raw === undefined) return undefined;
   if (!isPlainObject(raw)) throw new Error('config: m1 must be an object');
@@ -216,6 +262,8 @@ export function normalizeM1(raw, { projects, tapd, root, exists = existsSync } =
     return { allow: bool(value.allow, 'model.allow', false) };
   })();
 
+  const automatic = normalizeAuto(raw.auto, { modelAllowed: model.allow });
+
   const storeDirRaw = raw.storeDir === undefined ? 'state/m1' : requiredString(raw.storeDir, 'storeDir');
   const dir = isAbsolute(storeDirRaw) ? storeDirRaw : join(root ?? '', storeDirRaw);
 
@@ -225,6 +273,9 @@ export function normalizeM1(raw, { projects, tapd, root, exists = existsSync } =
     reviewers,
     python,
     model,
+    documentHosts: normalizeDocumentHosts(raw.documentHosts),
+    auto: automatic,
+    ingest: normalizeIngest(raw.ingest),
     tapd: normalizeTapd(raw.tapd, { projects, tapd }),
     doc: normalizeDoc(raw.doc),
     limits: normalizeLimits(raw.limits),

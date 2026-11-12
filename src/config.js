@@ -15,6 +15,30 @@ export function defaultImagesDir(env = process.env, home = homedir()) {
   return join(base, 'checkproblem-images');
 }
 
+const DEFAULT_FAULT_KEYWORDS = [
+  '报错', '报错日志', '崩溃', '闪退', '卡死', '卡住', '黑屏', '白屏',
+  '进不去', '打不开', '没反应', '未到账', '没到账', '丢失', '异常',
+  'bug', '故障', '复现', '掉线', '支付失败', '充值失败',
+];
+
+function normalizeFault(raw) {
+  if (raw === undefined) return { keywords: [...DEFAULT_FAULT_KEYWORDS] };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('config: fault must be an object');
+  }
+  if (raw.keywords === undefined) return { keywords: [...DEFAULT_FAULT_KEYWORDS] };
+  if (!Array.isArray(raw.keywords) || raw.keywords.length === 0) {
+    throw new Error('config: fault.keywords must be a non-empty array of non-empty strings');
+  }
+  const keywords = raw.keywords.map((value) => {
+    if (typeof value !== 'string' || value.trim() === '') {
+      throw new Error('config: fault.keywords must be a non-empty array of non-empty strings');
+    }
+    return value.trim();
+  });
+  return { keywords: [...new Set(keywords)] };
+}
+
 const DEFAULTS = {
   triggerKeyword: '蔡龙',
   confirmTimeoutSec: 600,
@@ -155,6 +179,7 @@ export function loadConfig(filePath) {
   // M1 references the same resolved projects and TAPD workspaces, so it is
   // normalized after both exist.
   const m1 = normalizeM1(raw.m1, { projects, tapd, root });
+  const fault = normalizeFault(raw.fault);
 
   return {
     ...DEFAULTS,
@@ -162,6 +187,7 @@ export function loadConfig(filePath) {
     ...projectConfig,
     ...(tapd ? { tapd } : {}),
     analyze,
+    fault,
     ...(requirements ? { requirements } : {}),
     ...(m1 ? { m1 } : {}),
     repo,

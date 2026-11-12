@@ -942,3 +942,18 @@ test('a non-reviewer cannot create TAPD cases', async (t) => {
   assert.equal(tapd.calls.create.length, 0);
   assert.match(ops(h.larkCalls, 'reply').at(-1).text, /审核/);
 });
+
+test('openWindow lets the next file start an analysis without a command', async (t) => {
+  const h = makeHarness(t, { m1Overrides: { model: { allow: true } } });
+
+  const opened = h.requests.openWindow('ou_sender');
+  assert.deepEqual(opened, { ok: true, mode: 'analyze' });
+
+  await h.requests.handleMessage(fileMessage('om_2', '需求.docx'));
+  await h.requests.whenIdle();
+
+  const [run] = h.store.list();
+  assert.equal(run.kind, 'analyze');
+  assert.equal(run.status, 'drafted');
+  assert.deepEqual(h.bridgeCalls.map((call) => call.op), ['analyze']);
+});

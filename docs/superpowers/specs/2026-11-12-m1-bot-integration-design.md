@@ -1,6 +1,6 @@
 # 蔡龙 × AI-Test-Agent M1 完整接入 — 设计文档
 
-日期：2026-11-12 ｜ 状态：方案已确认；第 1–5 步（配置/台账/桥、路由与抽取、分析/审核/结果登记、缺口/导出/handoff、飞书文档留存）已实施并通过全量测试；TAPD 联动待后续步骤
+日期：2026-11-12 ｜ 状态：方案已确认；第 1–6 步（配置/台账/桥、路由与抽取、分析/审核/结果登记、缺口/导出/handoff、文档留存、TAPD 测试用例）已实施并通过全量测试；TAPD 真实环境验证与缺陷联动待后续步骤
 分支：`feat/m1-bot-integration`（worktree `.worktrees/m1-integration`）
 关联：`docs/superpowers/specs/2026-10-28-lark-code-agent-design.md`、`2026-10-29-tapd-bug-integration-design.md`、`2026-10-30-planning-document-story-decomposition-design.md`
 
@@ -308,6 +308,8 @@ any → handoff_blocked | handoff_ready（显式按钮，不自动）
 | 配置 | `creator` | 项目配置的测试人员；未配置则不传 |
 
 ### 7.3 幂等与失败
+
+> 实现说明：TAPD 测试用例详情页 URL 尚未核实，当前台账与卡片只记录用例 ID；链接待真实环境确认后再补。
 
 - 写入前先 `GET /tcases?workspace_id=<id>&name=<完整 name>`，逐条比对 `name` 与 `steps` 中的标记；命中则复用 ID，不重复创建。
 - 本地 ledger 先写 `sending` 再发请求：成功 `done`；明确 `status:0` 拒绝为 `failed`；超时/网络/5xx/非 JSON 为 `unknown`。**`unknown` 不自动重试**，卡片提供 `[核对]` 重新查询。

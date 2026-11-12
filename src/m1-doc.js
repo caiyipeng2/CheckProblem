@@ -105,7 +105,15 @@ export function renderAnalysisDoc({ run, analysis, gap, handoff } = {}) {
     '',
     '## TAPD',
     '',
-    '- 测试用例与缺陷联动尚未接入。',
+    ...(Object.keys(run?.tapdCases ?? {}).length
+      ? [
+        '| 用例 | 状态 | TAPD ID |',
+        '| --- | --- | --- |',
+        ...Object.entries(run.tapdCases).map(
+          ([caseId, value]) => `| ${cell(caseId)} | ${cell(value?.status)} | ${cell(value?.tapdId ?? value?.error ?? '')} |`,
+        ),
+      ]
+      : ['- 尚未创建测试用例。']),
     '',
     '## M0 交接',
     '',

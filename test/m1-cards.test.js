@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   CARD_MAX_BYTES, buildAnalysisCard, buildCaseDetailCard, buildCaseListCard,
   buildCommentPromptCard, buildExtractCard, buildGapCard, buildHandoffCard, buildResultPromptCard,
+  buildTapdCasesCard, buildTapdConfirmCard,
 } from '../src/m1-cards.js';
 
 const SUMMARY = {
@@ -298,4 +299,56 @@ test('the analysis card links to the retained document when available', () => {
   assert.equal(text.includes('"type":"open_url"'), true);
   assert.equal(text.includes('https://x.feishu.cn/docx/docx_1'), true);
   assert.match(text, /打开文档/);
+});
+
+test('the TAPD confirmation card shows the target, ready and skipped counts', () => {
+  const card = buildTapdConfirmCard({
+    plan: { ready: [{ caseId: 'case-1' }, { caseId: 'case-2' }], skipped: [{ caseId: 'case-3', reason: 'NOT_APPROVED' }] },
+    projectName: '武器店',
+    workspaceId: '59180547',
+    runId: 'run-1',
+    revision: 7,
+  });
+  const text = JSON.stringify(card);
+
+  assert.match(text, /武器店/);
+  assert.match(text, /59180547/);
+  assert.match(text, /待创建 2/);
+  assert.match(text, /跳过 1/);
+  assert.equal(text.includes('"action":"tapd_cases_commit"'), true);
+  assert.equal(text.includes('"action":"summary"'), true);
+  assert.match(text, /不会自动重试/);
+});
+
+test('the TAPD result card reports done, failed and unknown cases', () => {
+  const card = buildTapdCasesCard({
+    states: {
+      'case-1': { status: 'done', tapdId: '1159180547001009999' },
+      'case-2': { status: 'failed', error: 'TAPD_REJECTED' },
+      'case-3': { status: 'unknown', error: 'TAPD_UNKNOWN' },
+    },
+    titles: { 'case-1': '升级一次', 'case-2': '购买', 'case-3': '金币不足' },
+    runId: 'run-1',
+    revision: 8,
+  });
+  const text = JSON.stringify(card);
+
+  assert.match(text, /成功 1/);
+  assert.match(text, /失败 1/);
+  assert.match(text, /未确认 1/);
+  assert.match(text, /1159180547001009999/);
+  assert.equal(text.includes('"action":"tapd_cases_check"'), true);
+  assert.equal(text.includes('"action":"summary"'), true);
+});
+
+test('the analysis card offers TAPD case creation only when configured', () => {
+  const base = {
+    status: 'drafted',
+    file: { fileName: '需求.docx', bytes: 1 },
+    summary: { counts: { cases: 1 } },
+    runId: 'run-1',
+    revision: 2,
+  };
+  assert.equal(JSON.stringify(buildAnalysisCard(base)).includes('"action":"tapd_cases"'), false);
+  assert.equal(JSON.stringify(buildAnalysisCard({ ...base, tapdReady: true })).includes('"action":"tapd_cases"'), true);
 });

@@ -21,6 +21,8 @@ import {
   buildGapCard,
   buildHandoffCard,
   buildResultPromptCard,
+  buildTapdCasesCard,
+  buildTapdConfirmCard,
 } from './m1-cards.js';
 import {
   allowedDocument,
@@ -31,6 +33,7 @@ import {
 import { analysisDocTitle, renderAnalysisDoc } from './m1-doc.js';
 import { renderCasesCsv, renderReportMarkdown } from './m1-export.js';
 import { parseResultReply } from './m1-result-input.js';
+import { buildCaseName, caseExists, caseMarker, planCaseBatch } from './m1-tapd-cases.js';
 import { extractPlainText } from './trigger.js';
 
 const PENDING_TTL_MS = 5 * 60 * 1000;
@@ -53,8 +56,9 @@ const PROMPT_TTL_MS = 5 * 60 * 1000;
 const DECISION_ACTIONS = new Set(['approve', 'changes_requested', 'reject']);
 const NAV_ACTIONS = new Set(['list', 'detail', 'summary']);
 const MANAGEMENT = new Set(['gaps', 'handoff', 'export']);
+const TAPD_ACTIONS = new Set(['tapd_cases', 'tapd_cases_commit', 'tapd_cases_check']);
 const REVIEWABLE = new Set(['drafted', 'reviewing', 'result_recorded']);
-const ACTIONS = new Set([...DECISION_ACTIONS, ...NAV_ACTIONS, ...MANAGEMENT, 'result']);
+const ACTIONS = new Set([...DECISION_ACTIONS, ...NAV_ACTIONS, ...MANAGEMENT, ...TAPD_ACTIONS, 'result']);
 const CASE_ACTIONS = new Set(['detail', 'approve', 'changes_requested', 'reject', 'result']);
 const DECISIONS = { approve: 'approved', changes_requested: 'changes_requested', reject: 'rejected' };
 const VALUE_KEYS = ['workflow', 'action', 'runId', 'caseId', 'page', 'revision'];
@@ -69,7 +73,7 @@ function safeCode(value) {
   return typeof value === 'string' && /^[A-Za-z0-9_]{1,80}$/.test(value) ? value : '';
 }
 
-export function createM1Requests({ config, store, bridge, lark, slot, doc = null, clock = () => Date.now(), log = null } = {}) {
+export function createM1Requests({ config, store, bridge, lark, slot, doc = null, tapdCases = null, clock = () => Date.now(), log = null } = {}) {
   const m1 = config?.m1;
   const enabled = m1?.enabled === true
     && typeof store?.create === 'function'
@@ -364,6 +368,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
         runId,
         revision: latest.revision,
         docUrl: docState?.status === 'ready' ? docState.url : '',
+        tapdReady: tapdReadyFor(latest, analysis),
       }));
       logLine('info', `m1 run ${runId} drafted (${counts.cases} cases)`);
     } catch (error) {
@@ -420,12 +425,15 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
 
   async function repaint(run, value) {
     if (value.action === 'summary') {
+      const analysis = analysisOf(run.runId);
       await refreshCard(run.cardMessageId, buildAnalysisCard({
         status: 'drafted',
         file: run.file ?? {},
         summary: { counts: run.counts ?? {} },
         runId: run.runId,
         revision: run.revision,
+        docUrl: run.doc?.status === 'ready' ? run.doc.url : '',
+        tapdReady: tapdReadyFor(run, analysis),
       }));
       return;
     }
@@ -863,6 +871,179 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     await refreshLedger(runId);
   }
 
+  function tapdWorkspaceOf(run) {
+    const projectId = run?.projectId;
+    if (typeof projectId !== 'string' || projectId === '') return undefined;
+    const workspace = m1?.tapd?.workspaces?.[projectId];
+    if (!workspace) return undefined;
+    const tokenFile = config?.tapd?.workspaces?.[projectId]?.tokenFile ?? config?.tapd?.tokenFile;
+    return { ...workspace, projectId, projectName: projectNameOf(projectId), tokenFile };
+  }
+
+  function tapdReadyFor(run, analysis) {
+    if (m1?.tapd?.enabled !== true || tapdCases === null) return false;
+    if (tapdWorkspaceOf(run) === undefined) return false;
+    return (Array.isArray(analysis?.cases) ? analysis.cases : [])
+      .some((item) => item.review_status === 'APPROVED' && item.approved === true);
+  }
+
+  function titlesOf(analysis) {
+    const titles = {};
+    for (const item of Array.isArray(analysis?.cases) ? analysis.cases : []) {
+      titles[item.case_id] = item.title;
+    }
+    return titles;
+  }
+
+  function updateTapdState(runId, caseId, state) {
+    store.update(runId, (record) => {
+      record.tapdCases = {
+        ...(record.tapdCases ?? {}),
+        [caseId]: { ...state, at: new Date(clock()).toISOString() },
+      };
+    });
+  }
+
+  async function showTapdConfirm(run) {
+    const analysis = analysisOf(run.runId);
+    if (analysis === undefined) return;
+    const workspace = tapdWorkspaceOf(run);
+    if (workspace === undefined) {
+      await noticeFor(run, 'M1_TAPD_NOT_CONFIGURED');
+      return;
+    }
+    const plan = planCaseBatch({
+      analysis,
+      workspace,
+      projectName: workspace.projectName,
+      analysisId: analysis.analysis_id,
+      limit: m1?.limits?.maxCasesPerBatch ?? 50,
+    });
+    await refreshCard(run.cardMessageId, buildTapdConfirmCard({
+      plan,
+      projectName: workspace.projectName,
+      workspaceId: workspace.workspaceId,
+      runId: run.runId,
+      revision: run.revision,
+    }));
+  }
+
+  async function runTapdCases(run) {
+    const analysis = analysisOf(run.runId);
+    if (analysis === undefined) return;
+    const workspace = tapdWorkspaceOf(run);
+    if (workspace === undefined) return;
+    const plan = planCaseBatch({
+      analysis,
+      workspace,
+      projectName: workspace.projectName,
+      analysisId: analysis.analysis_id,
+      limit: m1?.limits?.maxCasesPerBatch ?? 50,
+    });
+
+    let stopped = false;
+    let attempted = 0;
+    for (const item of plan.ready) {
+      if (stopped) break;
+      attempted += 1;
+      const marker = caseMarker(analysis.analysis_id, item.caseId);
+      updateTapdState(run.runId, item.caseId, { status: 'sending' });
+      try {
+        const rows = await tapdCases.findCases({
+          workspaceId: workspace.workspaceId,
+          name: item.payload.name,
+          tokenFile: workspace.tokenFile,
+        });
+        const hit = caseExists(rows, { name: item.payload.name, marker });
+        if (hit !== undefined) {
+          updateTapdState(run.runId, item.caseId, { status: 'done', tapdId: hit.id, reused: true });
+          continue;
+        }
+      } catch (error) {
+        updateTapdState(run.runId, item.caseId, {
+          status: 'unknown', error: safeCode(error?.code) || 'TAPD_UNKNOWN',
+        });
+        stopped = true;
+        continue;
+      }
+
+      try {
+        const created = await tapdCases.createCase(item.payload, { tokenFile: workspace.tokenFile });
+        updateTapdState(run.runId, item.caseId, { status: 'done', tapdId: created.caseId });
+      } catch (error) {
+        const code = safeCode(error?.code) || 'TAPD_UNKNOWN';
+        if (code === 'TAPD_REJECTED' || code === 'TAPD_UNSENT') {
+          updateTapdState(run.runId, item.caseId, { status: 'failed', error: code });
+        } else {
+          updateTapdState(run.runId, item.caseId, { status: 'unknown', error: code });
+          stopped = true;
+        }
+      }
+    }
+
+    store.update(run.runId, (record) => {
+      record.tapdBatch = {
+        at: new Date(clock()).toISOString(),
+        workspaceId: workspace.workspaceId,
+        attempted,
+        total: plan.ready.length,
+        skipped: plan.skipped.length,
+        stopped,
+      };
+    });
+    await refreshDoc(run.runId);
+    const latest = store.get(run.runId);
+    await refreshCard(latest.cardMessageId, buildTapdCasesCard({
+      states: latest.tapdCases ?? {},
+      titles: titlesOf(analysis),
+      runId: latest.runId,
+      revision: latest.revision,
+    }));
+  }
+
+  async function checkTapdCases(run) {
+    const analysis = analysisOf(run.runId);
+    if (analysis === undefined) return;
+    const workspace = tapdWorkspaceOf(run);
+    if (workspace === undefined) return;
+    const states = { ...(run.tapdCases ?? {}) };
+
+    for (const [caseId, state] of Object.entries(states)) {
+      if (state?.status !== 'unknown') continue;
+      const item = (Array.isArray(analysis.cases) ? analysis.cases : [])
+        .find((candidate) => candidate.case_id === caseId);
+      if (item === undefined) continue;
+      const name = buildCaseName({ projectName: workspace.projectName, case: item });
+      const marker = caseMarker(analysis.analysis_id, caseId);
+      try {
+        const rows = await tapdCases.findCases({
+          workspaceId: workspace.workspaceId,
+          name,
+          tokenFile: workspace.tokenFile,
+        });
+        const hit = caseExists(rows, { name, marker });
+        if (hit !== undefined) {
+          updateTapdState(run.runId, caseId, { status: 'done', tapdId: hit.id, reconciled: true });
+        } else {
+          updateTapdState(run.runId, caseId, { status: 'unknown', error: 'TAPD_NOT_FOUND' });
+        }
+      } catch (error) {
+        updateTapdState(run.runId, caseId, {
+          status: 'unknown', error: safeCode(error?.code) || 'TAPD_UNKNOWN',
+        });
+      }
+    }
+
+    await refreshDoc(run.runId);
+    const latest = store.get(run.runId);
+    await refreshCard(latest.cardMessageId, buildTapdCasesCard({
+      states: latest.tapdCases ?? {},
+      titles: titlesOf(analysis),
+      runId: latest.runId,
+      revision: latest.revision,
+    }));
+  }
+
   async function handleMessage(message) {
     if (!enabled) return false;
     if (message?.sender?.sender_type === 'app') return false;
@@ -974,6 +1155,31 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
           return true;
         }
         track(() => askResult(run, value));
+        return true;
+      }
+      if (TAPD_ACTIONS.has(value.action)) {
+        if (!reviewers.has(value.actorId) && run.initiator !== value.actorId) {
+          track(() => noticeFor(run, NOTICES.reviewerOnly));
+          return true;
+        }
+        if (!REVIEWABLE.has(run.status)) {
+          track(() => noticeFor(run, NOTICES.notReviewable));
+          return true;
+        }
+        if (value.action === 'tapd_cases') {
+          track(() => showTapdConfirm(run));
+          return true;
+        }
+        const tapdOwner = value.action === 'tapd_cases_commit' ? 'm1-tapd-cases' : 'm1-tapd-check';
+        const tapdWork = value.action === 'tapd_cases_commit'
+          ? () => runTapdCases(run)
+          : () => checkTapdCases(run);
+        const tapdStarted = slot.tryStart(tapdOwner, tapdWork);
+        if (!tapdStarted.accepted) {
+          track(() => noticeFor(run, NOTICES.busy));
+          return true;
+        }
+        track(() => tapdStarted.done);
         return true;
       }
       if (MANAGEMENT.has(value.action)) {

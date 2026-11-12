@@ -361,3 +361,80 @@ test('uploadImage with an unreadable token never touches the network', async () 
   assert.equal(err.unsent, true);
   assert.deepEqual(calls, []);
 });
+
+test('findCases queries by workspace and name and unwraps Tcase rows', async () => {
+  const calls = [];
+  const client = createTapdClient({
+    tokenFile: 'C:/secrets/tapd.token',
+    readFile: () => 'tok',
+    request: async (url, init) => {
+      calls.push({ url, init });
+      return response({ status: 1, data: [{ Tcase: { id: '11', name: 'N', steps: 'S' } }] });
+    },
+  });
+
+  const cases = await client.findCases({ workspaceId: '59180547', name: 'N' });
+
+  assert.deepEqual(cases, [{ id: '11', name: 'N', steps: 'S' }]);
+  const url = new URL(calls[0].url);
+  assert.equal(url.pathname, '/tcases');
+  assert.equal(url.searchParams.get('workspace_id'), '59180547');
+  assert.equal(url.searchParams.get('name'), 'N');
+  assert.equal(url.searchParams.get('limit'), '200');
+  assert.equal(calls[0].init.method, 'GET');
+});
+
+test('createCase posts the mapped fields and returns the id', async () => {
+  const calls = [];
+  const client = createTapdClient({
+    tokenFile: 'C:/secrets/tapd.token',
+    readFile: () => 'tok',
+    request: async (url, init) => {
+      calls.push({ url, init });
+      return response({ status: 1, data: { Tcase: { id: '1159180547001009999' } } });
+    },
+  });
+
+  const created = await client.createCase({ workspace_id: '59180547', name: 'N', steps: 'S' });
+
+  assert.deepEqual(created, { caseId: '1159180547001009999' });
+  assert.equal(calls[0].url, 'https://api.tapd.cn/tcases');
+  assert.equal(calls[0].init.headers.Authorization, 'Bearer tok');
+  assert.equal(calls[0].init.headers['Content-Type'], 'application/x-www-form-urlencoded');
+  assert.match(calls[0].init.body, /workspace_id=59180547/);
+});
+
+test('createCase classifies explicit rejection, unknown transport and unsent calls', async () => {
+  const make = (request) => createTapdClient({
+    tokenFile: 'C:/secrets/tapd.token',
+    readFile: () => 'tok',
+    request,
+  });
+
+  await assert.rejects(
+    () => make(async () => response({ status: 0, info: 'name required' })).createCase({ workspace_id: '1', name: 'N' }),
+    (err) => err.code === 'TAPD_REJECTED' && /name required/.test(err.message),
+  );
+  await assert.rejects(
+    () => make(async () => response('<html>login</html>')).createCase({ workspace_id: '1', name: 'N' }),
+    (err) => err.code === 'TAPD_UNKNOWN',
+  );
+  await assert.rejects(
+    () => make(async () => response({ status: 0, info: 'bad gateway' }, 502)).createCase({ workspace_id: '1', name: 'N' }),
+    (err) => err.code === 'TAPD_UNKNOWN',
+  );
+  await assert.rejects(
+    () => make(async () => { throw new Error('timeout'); }).createCase({ workspace_id: '1', name: 'N' }),
+    (err) => err.code === 'TAPD_UNKNOWN',
+  );
+
+  const unsent = createTapdClient({
+    tokenFile: 'C:/secrets/missing.token',
+    readFile: () => { throw new Error('missing'); },
+    request: async () => response({}),
+  });
+  await assert.rejects(
+    () => unsent.createCase({ workspace_id: '1', name: 'N' }),
+    (err) => err.code === 'TAPD_UNSENT',
+  );
+});

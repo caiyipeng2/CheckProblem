@@ -127,7 +127,7 @@ const ANALYSIS_TEMPLATES = {
 };
 
 export function buildAnalysisCard({
-  status, file = {}, summary = {}, errorCode = '', runId = '', revision = 0, docUrl = '',
+  status, file = {}, summary = {}, errorCode = '', runId = '', revision = 0, docUrl = '', tapdReady = false,
 } = {}) {
   const label = ANALYSIS_LABELS[status];
   if (label === undefined) throw new Error('UNKNOWN_M1_STATUS');
@@ -166,6 +166,11 @@ export function buildAnalysisCard({
     ]));
     if (typeof docUrl === 'string' && docUrl.startsWith('https://')) {
       elements.push(buttonRow([linkButton('打开文档', docUrl)]));
+    }
+    if (tapdReady === true) {
+      elements.push(buttonRow([
+        actionButton('创建 TAPD 用例', actionValue('tapd_cases', { runId, revision })),
+      ]));
     }
   }
 
@@ -505,6 +510,71 @@ export function buildHandoffCard({ handoff, runId, revision = 0, errorCode = '' 
     subtitle: HANDOFF_LABELS[status],
     template: status === 'BLOCKED' ? 'orange' : 'green',
     summary: `M1 → M0 交接 · ${HANDOFF_LABELS[status]}`,
+    elements,
+  });
+}
+
+const TAPD_LABELS = { done: '成功', failed: '失败', unknown: '未确认', sending: '创建中' };
+
+export function buildTapdConfirmCard({
+  plan, projectName, workspaceId, runId, revision = 0,
+} = {}) {
+  const ready = Array.isArray(plan?.ready) ? plan.ready.length : 0;
+  const skipped = Array.isArray(plan?.skipped) ? plan.skipped.length : 0;
+  buttonSeq = 0;
+
+  const elements = [
+    div(`目标：${clip(projectName, 60)}（workspace ${clip(workspaceId, 20)}）`),
+    div(`待创建 ${ready} 条 · 跳过 ${skipped} 条`),
+    div('只创建已通过审核的用例；未通过或超过批次上限的用例会跳过。'),
+    div('TAPD 没有删除测试用例的接口；结果未知时不会自动重试。'),
+    buttonRow([
+      actionButton(`确认创建 ${ready} 条`, actionValue('tapd_cases_commit', { runId, revision }), {
+        type: 'primary', disabled: ready === 0,
+      }),
+      actionButton('取消', actionValue('summary', { runId, revision })),
+    ]),
+  ];
+
+  return cardShell({
+    title: 'M1 → TAPD 测试用例',
+    subtitle: `待创建 ${ready} 条`,
+    template: 'blue',
+    summary: `M1 → TAPD 测试用例 · 待创建 ${ready}`,
+    elements,
+  });
+}
+
+export function buildTapdCasesCard({ states, titles, runId, revision = 0 } = {}) {
+  const entries = Object.entries(states ?? {});
+  const count = (status) => entries.filter(([, value]) => value?.status === status).length;
+  const unknown = count('unknown');
+  buttonSeq = 0;
+
+  const elements = [
+    div(`成功 ${count('done')} · 失败 ${count('failed')} · 未确认 ${unknown}`),
+  ];
+  for (const [caseId, value] of entries) {
+    const title = clip(titles?.[caseId], 40) || clip(caseId, 40);
+    const suffix = value?.status === 'done' && value.tapdId ? `（ID ${clip(value.tapdId, 30)}）` : '';
+    const reason = value?.status === 'failed' || value?.status === 'unknown'
+      ? ` · ${clip(value.error, 40)}`
+      : '';
+    elements.push(div(`${title}：${TAPD_LABELS[value?.status] ?? clip(value?.status, 20)}${suffix}${reason}`));
+  }
+  if (unknown > 0) {
+    elements.push(div('未确认的用例请点「核对」按名称与标记重新查询；不要重复创建。'));
+  }
+  elements.push(buttonRow([
+    actionButton('核对', actionValue('tapd_cases_check', { runId, revision }), { disabled: unknown === 0 }),
+    actionButton('分析摘要', actionValue('summary', { runId, revision })),
+  ]));
+
+  return cardShell({
+    title: 'M1 → TAPD 测试用例',
+    subtitle: `成功 ${count('done')} · 未确认 ${unknown}`,
+    template: unknown > 0 ? 'orange' : 'green',
+    summary: `M1 → TAPD 测试用例 · 成功 ${count('done')}`,
     elements,
   });
 }

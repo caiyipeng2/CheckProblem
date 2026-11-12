@@ -49,6 +49,15 @@ function sentError(message) {
   return err;
 }
 
+// M1 writes need a machine-readable outcome: an explicit rejection is safe to
+// record as failed, while every transport-ish failure is unknown (no delete API).
+function caseError(code, message) {
+  const err = new Error(message);
+  err.code = code;
+  err.unsent = code === 'TAPD_UNSENT';
+  return err;
+}
+
 function appendLine(target, value) {
   if (value === '') return target;
   return target === '' ? value : `${target}\n${value}`;
@@ -213,6 +222,12 @@ export function createTapdClient({
   }
   if (typeof request !== 'function') throw new Error('tapd: request is required');
 
+  const tokenFor = (override) => {
+    const token = resolveApiKey({ apiKeyEnv: '', apiKeyFile: override ?? tokenFile, readFile });
+    if (!token) throw caseError('TAPD_UNSENT', 'tapd: 令牌文件不可读或为空');
+    return token;
+  };
+
   return {
     async createBug(payload, { tokenFile: override } = {}) {
       const token = resolveApiKey({ apiKeyEnv: '', apiKeyFile: override ?? tokenFile, readFile });
@@ -291,6 +306,80 @@ export function createTapdClient({
       // The path is TAPD's, not the operator's; the local file name stays out.
       log?.info?.(`tapd: screenshot uploaded to workspace ${String(workspaceId).slice(0, 20)}`);
       return { imageSrc, htmlCode };
+    },
+
+    // Test case search is the only idempotency check TAPD offers: names are
+    // fuzzy, so callers must compare the exact name and the step marker.
+    async findCases({ workspaceId, name, tokenFile: override } = {}) {
+      const token = tokenFor(override);
+      if (typeof workspaceId !== 'string' || !/^\d{1,20}$/.test(workspaceId)) {
+        throw caseError('TAPD_UNSENT', 'tapd: workspace id 无效');
+      }
+      const params = new URLSearchParams({ workspace_id: workspaceId, limit: '200', page: '1' });
+      if (typeof name === 'string' && name !== '') params.set('name', name);
+      let res;
+      try {
+        res = await request(`${baseUrl}/tcases?${params.toString()}`, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+      } catch {
+        throw caseError('TAPD_UNKNOWN', 'tapd: 用例查询失败');
+      }
+      const text = await res.text();
+      let parsed;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        throw caseError('TAPD_UNKNOWN', `tapd: 用例查询返回非 JSON（HTTP ${res.status}）`);
+      }
+      if (parsed?.status !== 1 || !Array.isArray(parsed.data)) {
+        const info = typeof parsed?.info === 'string' ? clip(parsed.info, INFO_LIMIT) : '';
+        throw caseError('TAPD_UNKNOWN', `tapd: 用例查询失败（HTTP ${res.status}${info ? ` ${info}` : ''}）`);
+      }
+      return parsed.data
+        .map((item) => item?.Tcase ?? item)
+        .filter((item) => item && (typeof item.id === 'string' || typeof item.id === 'number'))
+        .map((item) => ({
+          id: String(item.id),
+          name: typeof item.name === 'string' ? item.name : '',
+          steps: typeof item.steps === 'string' ? item.steps : '',
+        }));
+    },
+
+    // A case has no idempotency key and no delete API: every failure other than
+    // an explicit TAPD rejection is UNKNOWN and must be reconciled by search.
+    async createCase(payload, { tokenFile: override } = {}) {
+      const token = tokenFor(override);
+      let res;
+      try {
+        res = await request(`${baseUrl}/tcases`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams(payload).toString(),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+      } catch {
+        throw caseError('TAPD_UNKNOWN', 'tapd: 用例创建结果未知');
+      }
+      const text = await res.text();
+      let parsed;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        throw caseError('TAPD_UNKNOWN', `tapd: 用例创建返回非 JSON（HTTP ${res.status}）`);
+      }
+      const caseId = parsed?.data?.Tcase?.id;
+      if (parsed?.status === 1 && caseId) {
+        log?.info?.(`tapd: case ${caseId} created in workspace ${String(payload.workspace_id).slice(0, 20)}`);
+        return { caseId: String(caseId) };
+      }
+      if (res.status >= 500) {
+        throw caseError('TAPD_UNKNOWN', `tapd: 用例创建失败（HTTP ${res.status}）`);
+      }
+      const info = typeof parsed?.info === 'string' ? clip(parsed.info, INFO_LIMIT) : '';
+      throw caseError('TAPD_REJECTED', `tapd: 用例创建被拒绝${info ? ` ${info}` : ''}`);
     },
   };
 }

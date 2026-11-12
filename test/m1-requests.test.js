@@ -69,7 +69,7 @@ function fileMessage(id, fileName, { sender = 'ou_sender', fileSize = 2048 } = {
 
 function makeHarness(t, {
   bridgeResult, bridgeGate, analyzeResult, analyzeRun = ANALYSIS_RUN, analyzeAnalysis = ANALYSIS,
-  m1Overrides = {}, larkOverrides = {}, docClient = null,
+  m1Overrides = {}, larkOverrides = {}, docClient = null, tapdCases = null, withTapd = false,
 } = {}) {
   const dir = tmpDir(t);
   const m1 = {
@@ -92,6 +92,11 @@ function makeHarness(t, {
     m1,
     paths: { imagesDir: join(dir, 'tmp') },
   };
+  if (withTapd) {
+    config.projects = [{ id: 'weapon', name: '武器店' }];
+    config.tapd = { tokenFile: 'C:/secrets/tapd.token', workspaces: { weapon: { workspaceId: '59180547' } } };
+    m1.tapd = { enabled: true, workspaces: { weapon: { workspaceId: '59180547', categoryId: -1, type: '功能测试' } } };
+  }
   const store = openM1Store(m1.paths.ledgerFile, { dir: m1.paths.dir });
   const larkCalls = [];
   const lark = {
@@ -187,6 +192,7 @@ function makeHarness(t, {
     lark,
     slot,
     doc: docClient,
+    tapdCases,
     clock: () => now,
     log: null,
   });
@@ -457,12 +463,12 @@ test('an analysis call failure is recorded as a fixed code', async (t) => {
   assert.equal(run.error, 'M1_TIMEOUT');
 });
 
-function draftedRun(h, { analysis = ANALYSIS } = {}) {
+function draftedRun(h, { analysis = ANALYSIS, projectId = null } = {}) {
   const run = h.store.create({
     chatId: 'oc_chat',
     messageId: 'om_file',
     initiator: 'ou_sender',
-    projectId: null,
+    projectId,
   });
   h.store.writeArtifact(run.runId, 'analysis', analysis);
   h.store.update(run.runId, (record) => {
@@ -777,4 +783,162 @@ test('a document failure never blocks the analysis', async (t) => {
   assert.equal(run.status, 'drafted');
   assert.equal(run.doc.status, 'unknown');
   assert.match(JSON.stringify(lastCard(h.larkCalls)), /草稿完成/);
+});
+
+function approvedAnalysis(count = 1) {
+  const analysis = structuredClone(ANALYSIS);
+  analysis.cases = Array.from({ length: count }, (_, index) => ({
+    ...structuredClone(ANALYSIS.cases[0]),
+    case_id: `case-${index + 1}`,
+    title: `用例${index + 1}`,
+    review_status: 'APPROVED',
+    approved: true,
+  }));
+  analysis.provenance = { output_digest: 'a'.repeat(64) };
+  return analysis;
+}
+
+function fakeTapd({ existing, onCreate } = {}) {
+  const calls = { find: [], create: [] };
+  const client = {
+    async findCases({ workspaceId, name, tokenFile }) {
+      calls.find.push({ workspaceId, name, tokenFile });
+      return typeof existing === 'function' ? existing({ name }) : (existing ?? []);
+    },
+    async createCase(payload, { tokenFile }) {
+      calls.create.push({ payload, tokenFile });
+      if (onCreate) return onCreate(calls.create.length, payload);
+      return { caseId: `tc_${calls.create.length}` };
+    },
+  };
+  return { client, calls };
+}
+
+test('the TAPD action shows a confirmation card with the planned counts', async (t) => {
+  const tapd = fakeTapd();
+  const h = makeHarness(t, { withTapd: true, tapdCases: tapd.client });
+  const run = draftedRun(h, { analysis: approvedAnalysis(2), projectId: 'weapon' });
+
+  assert.equal(h.requests.enqueue(cardEvent(run, 'tapd_cases')), true);
+  await h.requests.whenIdle();
+
+  const text = JSON.stringify(lastCard(h.larkCalls));
+  assert.match(text, /待创建 2/);
+  assert.equal(text.includes('"action":"tapd_cases_commit"'), true);
+  assert.equal(tapd.calls.create.length, 0);
+});
+
+test('confirming creates every approved case and records its TAPD id', async (t) => {
+  const tapd = fakeTapd();
+  const h = makeHarness(t, { withTapd: true, tapdCases: tapd.client });
+  const run = draftedRun(h, { analysis: approvedAnalysis(1), projectId: 'weapon' });
+
+  assert.equal(h.requests.enqueue(cardEvent(run, 'tapd_cases_commit')), true);
+  await h.requests.whenIdle();
+
+  assert.equal(tapd.calls.create.length, 1);
+  assert.match(tapd.calls.create[0].payload.name, /^\[武器店\] 用例1（case-1）$/);
+  assert.match(tapd.calls.create[0].payload.steps, /\[M1:analysis-1:case-1\]/);
+  assert.equal(tapd.calls.create[0].tokenFile, 'C:/secrets/tapd.token');
+
+  const saved = h.store.get(run.runId);
+  assert.equal(saved.tapdCases['case-1'].status, 'done');
+  assert.equal(saved.tapdCases['case-1'].tapdId, 'tc_1');
+  assert.equal(saved.tapdBatch.attempted, 1);
+  assert.match(JSON.stringify(lastCard(h.larkCalls)), /成功 1/);
+});
+
+test('an existing name plus marker is reused instead of created again', async (t) => {
+  const tapd = fakeTapd({
+    existing: ({ name }) => [{ id: '1159180547001008888', name, steps: '[M1:analysis-1:case-1]' }],
+  });
+  const h = makeHarness(t, { withTapd: true, tapdCases: tapd.client });
+  const run = draftedRun(h, { analysis: approvedAnalysis(1), projectId: 'weapon' });
+
+  h.requests.enqueue(cardEvent(run, 'tapd_cases_commit'));
+  await h.requests.whenIdle();
+
+  assert.equal(tapd.calls.create.length, 0);
+  const saved = h.store.get(run.runId);
+  assert.equal(saved.tapdCases['case-1'].status, 'done');
+  assert.equal(saved.tapdCases['case-1'].reused, true);
+  assert.equal(saved.tapdCases['case-1'].tapdId, '1159180547001008888');
+});
+
+test('an explicit rejection fails one case but the batch continues', async (t) => {
+  const tapd = fakeTapd({
+    onCreate: (index) => {
+      if (index === 1) {
+        const error = new Error('rejected');
+        error.code = 'TAPD_REJECTED';
+        throw error;
+      }
+      return { caseId: 'tc_ok' };
+    },
+  });
+  const h = makeHarness(t, { withTapd: true, tapdCases: tapd.client });
+  const run = draftedRun(h, { analysis: approvedAnalysis(2), projectId: 'weapon' });
+
+  h.requests.enqueue(cardEvent(run, 'tapd_cases_commit'));
+  await h.requests.whenIdle();
+
+  const saved = h.store.get(run.runId);
+  assert.equal(saved.tapdCases['case-1'].status, 'failed');
+  assert.equal(saved.tapdCases['case-1'].error, 'TAPD_REJECTED');
+  assert.equal(saved.tapdCases['case-2'].status, 'done');
+  assert.equal(saved.tapdBatch.stopped, false);
+  assert.equal(tapd.calls.create.length, 2);
+});
+
+test('an unknown result stops the batch and check reconciles it later', async (t) => {
+  const onUnknown = fakeTapd({
+    onCreate: () => {
+      const error = new Error('unknown');
+      error.code = 'TAPD_UNKNOWN';
+      throw error;
+    },
+  });
+  const h = makeHarness(t, { withTapd: true, tapdCases: onUnknown.client });
+  const run = draftedRun(h, { analysis: approvedAnalysis(2), projectId: 'weapon' });
+
+  h.requests.enqueue(cardEvent(run, 'tapd_cases_commit'));
+  await h.requests.whenIdle();
+
+  assert.equal(onUnknown.calls.create.length, 1, 'the second case is never attempted');
+  let saved = h.store.get(run.runId);
+  assert.equal(saved.tapdCases['case-1'].status, 'unknown');
+  assert.equal(saved.tapdBatch.stopped, true);
+  assert.match(JSON.stringify(lastCard(h.larkCalls)), /未确认 1/);
+
+  const reconcile = fakeTapd({
+    existing: ({ name }) => [{ id: 'tc_found', name, steps: '[M1:analysis-1:case-1]' }],
+  });
+  const h2 = makeHarness(t, { withTapd: true, tapdCases: reconcile.client });
+  const run2 = draftedRun(h2, { analysis: approvedAnalysis(1), projectId: 'weapon' });
+  h2.store.update(run2.runId, (record) => {
+    record.tapdCases = { 'case-1': { status: 'unknown', error: 'TAPD_UNKNOWN' } };
+  });
+  const current = h2.store.get(run2.runId);
+
+  h2.requests.enqueue(cardEvent(current, 'tapd_cases_check'));
+  await h2.requests.whenIdle();
+
+  saved = h2.store.get(run2.runId);
+  assert.equal(saved.tapdCases['case-1'].status, 'done');
+  assert.equal(saved.tapdCases['case-1'].tapdId, 'tc_found');
+  assert.equal(saved.tapdCases['case-1'].reconciled, true);
+});
+
+test('a non-reviewer cannot create TAPD cases', async (t) => {
+  const tapd = fakeTapd();
+  const h = makeHarness(t, { withTapd: true, tapdCases: tapd.client });
+  const run = draftedRun(h, { analysis: approvedAnalysis(1), projectId: 'weapon' });
+  const event = cardEvent(run, 'tapd_cases_commit');
+  event.operator_id = 'ou_stranger';
+
+  assert.equal(h.requests.enqueue(event), true);
+  await h.requests.whenIdle();
+
+  assert.equal(tapd.calls.create.length, 0);
+  assert.match(ops(h.larkCalls, 'reply').at(-1).text, /审核/);
 });

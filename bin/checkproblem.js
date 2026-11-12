@@ -175,19 +175,8 @@ if (config.requirements && !config.dryRun) {
 }
 
 if (m1Enabled) {
-  const settings = config.m1;
-  const store = openM1Store(settings.paths.ledgerFile, { dir: settings.paths.dir });
-  const bridge = createM1Bridge({ python: settings.python, log });
-  m1 = createM1Requests({
-    config,
-    store,
-    bridge,
-    lark,
-    slot: workSlot,
-    clock: () => Date.now(),
-    log,
-  });
-  log.info('m1 enabled for document extraction only');
+  m1 = createM1Runtime({ config, lark, slot: workSlot, clock: () => Date.now(), log }).requests;
+  log.info('m1 enabled (analysis, review, export, doc retention, TAPD cases)');
 } else if (config.m1?.enabled) {
   log.info('m1 disabled by --dry-run');
 }

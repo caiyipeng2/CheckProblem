@@ -86,6 +86,37 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
     return content;
   };
 
+  // The CLI writes the binary itself and reports where; nothing binary ever
+  // crosses the runner, whose stdout is decoded as UTF-8. `--output` must live
+  // under an allowed root (cwd, the account temp directory, ~/files).
+  const downloadResource = async (type, { messageId, fileKey, outputPath }) => {
+    const safeMessageId = requireSafeId('messageId', messageId);
+    const safeFileKey = requireSafeId('fileKey', fileKey);
+    if (typeof outputPath !== 'string' || outputPath === '') {
+      throw new LarkError('invalid download output path');
+    }
+    if (dryRun) {
+      log?.info?.(`[dry-run] download${type === 'image' ? 'Image' : 'File'} ${safeMessageId} ${safeFileKey}`);
+      return { path: '' };
+    }
+    const data = await call([
+      'im',
+      '+messages-resources-download',
+      '--message-id',
+      safeMessageId,
+      '--file-key',
+      safeFileKey,
+      '--type',
+      type,
+      '--output',
+      outputPath,
+    ]);
+    return {
+      path: typeof data.saved_path === 'string' ? data.saved_path : '',
+      size: Number.isFinite(data.size_bytes) ? data.size_bytes : 0,
+    };
+  };
+
   return {
     async replyCard(messageId, card) {
       const safeMessageId = requireSafeId('messageId', messageId);
@@ -155,32 +186,12 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
     // The CLI writes the binary itself and reports where; nothing binary ever
     // crosses the runner, whose stdout is decoded as UTF-8. `--output` must
     // live under the account temp directory (see config.paths.imagesDir).
-    async downloadImage({ messageId, fileKey, outputPath }) {
-      const safeMessageId = requireSafeId('messageId', messageId);
-      const safeFileKey = requireSafeId('fileKey', fileKey);
-      if (typeof outputPath !== 'string' || outputPath === '') {
-        throw new LarkError('invalid screenshot output path');
-      }
-      if (dryRun) {
-        log?.info?.(`[dry-run] downloadImage ${safeMessageId} ${safeFileKey}`);
-        return { path: '' };
-      }
-      const data = await call([
-        'im',
-        '+messages-resources-download',
-        '--message-id',
-        safeMessageId,
-        '--file-key',
-        safeFileKey,
-        '--type',
-        'image',
-        '--output',
-        outputPath,
-      ]);
-      return {
-        path: typeof data.saved_path === 'string' ? data.saved_path : '',
-        size: Number.isFinite(data.size_bytes) ? data.size_bytes : 0,
-      };
+    async downloadImage(options) {
+      return downloadResource('image', options);
+    },
+
+    async downloadFile(options) {
+      return downloadResource('file', options);
     },
 
     async reply(messageId, text) {

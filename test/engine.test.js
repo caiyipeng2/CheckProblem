@@ -73,6 +73,30 @@ function requirementsStub({ handled = [], flushOrder = [] } = {}) {
   };
 }
 
+// Stand-in for the M1 coordinator: the engine only owns the order in which it
+// is consulted and the workflow namespace routing.
+function m1Stub({ handled = [] } = {}) {
+  const handledIds = new Set(handled);
+  const calls = { messages: [], events: [], flush: 0, idle: 0 };
+  return {
+    calls,
+    async handleMessage(message) {
+      calls.messages.push(message.message_id);
+      return handledIds.has(message.message_id);
+    },
+    enqueue(event) {
+      calls.events.push(event);
+      return true;
+    },
+    async flush() {
+      calls.flush += 1;
+    },
+    async whenIdle() {
+      calls.idle += 1;
+    },
+  };
+}
+
 function harness(overrides = {}) {
   const replies = [];
   const saves = [];
@@ -784,4 +808,70 @@ test('a running analysis is never replaced by a new question', async () => {
   assert.equal(h.state.job, null);
   assert.equal(analyses.length, 1, 'the running analysis is the only one, and it finishes');
   assert.deepEqual(h.state.lastSeen, { createTimeMs: 300, messageId: 'om_3' });
+});
+
+test('the M1 coordinator is offered every message before the bug flow', async () => {
+  const m1 = m1Stub({ handled: ['om_1'] });
+  const h = harness({ m1 });
+  h.setBatch([msg('om_1', 100, 'M1提取')]);
+
+  await h.engine.tick();
+
+  assert.deepEqual(m1.calls.messages, ['om_1']);
+  assert.equal(h.replies.length, 0, 'the bug flow never asks for confirmation');
+  assert.equal(h.state.job, null);
+});
+
+test('a message consumed by requirements never reaches M1', async () => {
+  const requirements = requirementsStub({ handled: ['om_1'] });
+  const m1 = m1Stub({ handled: ['om_1'] });
+  const h = harness({ requirements, m1 });
+  h.setBatch([msg('om_1', 100, '拆分需求 https://x.feishu.cn/docx/abc')]);
+
+  await h.engine.tick();
+
+  assert.deepEqual(requirements.calls.messages, ['om_1']);
+  assert.deepEqual(m1.calls.messages, []);
+});
+
+test('an M1 command arriving while a question is pending is consumed, not treated as chat', async () => {
+  const m1 = m1Stub({ handled: ['om_2'] });
+  const h = harness({ m1 });
+  h.state.job = awaitingJob();
+  h.state.lastSeen = { createTimeMs: NOW, messageId: 'om_1' };
+  h.setBatch([msg('om_2', NOW + 100, 'M1提取')]);
+
+  await h.engine.tick();
+
+  assert.deepEqual(m1.calls.messages, ['om_2']);
+  assert.equal(h.state.job.status, 'awaiting');
+  assert.equal(h.replies.length, 0);
+});
+
+test('the M1 coordinator flushes once and is waited on by whenIdle', async () => {
+  const m1 = m1Stub();
+  const h = harness({ m1 });
+  h.setBatch([]);
+
+  await h.engine.tick();
+  await h.engine.whenIdle();
+
+  assert.equal(m1.calls.flush, 1);
+  assert.ok(m1.calls.idle >= 1);
+});
+
+test('only the M1 namespace is routed to the M1 coordinator', () => {
+  const m1 = m1Stub();
+  const withM1 = harness({ m1 });
+  const event = { action_value: JSON.stringify({ workflow: 'm1', action: 'review_approve' }) };
+
+  assert.equal(withM1.engine.enqueueCardAction(event), true);
+  assert.deepEqual(m1.calls.events, [event]);
+  assert.equal(
+    withM1.engine.enqueueCardAction({ action_value: JSON.stringify({ workflow: 'other', action: 'x' }) }),
+    false,
+  );
+
+  const withoutM1 = harness();
+  assert.equal(withoutM1.engine.enqueueCardAction(event), false);
 });

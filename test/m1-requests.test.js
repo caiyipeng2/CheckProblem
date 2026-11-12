@@ -1,0 +1,613 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { openM1Store } from '../src/m1-store.js';
+import { createM1Requests } from '../src/m1-requests.js';
+import { createWorkSlot } from '../src/work-slot.js';
+
+const MANIFEST = {
+  extractor_version: 'm1-documents-v1',
+  file_sha256: 'aeffd16bc6d6aa724cec61c7f48f46ca36a6bd43f129e2a90385c4243e5ad369',
+  fingerprint: { name: '需求.docx', sha256: 'aeffd16bc6d6aa724cec61c7f48f46ca36a6bd43f129e2a90385c4243e5ad369', bytes: 10 },
+  blocks: [{ block_id: 'b1' }, { block_id: 'b2' }],
+};
+const SOURCE = {
+  source_id: 'source-c6cea9f3ed755d9e2dfe',
+  model_access: false,
+  sections: [{ section_id: 'section-1', title: '需求' }],
+};
+
+const ANALYSIS = {
+  analysis_id: 'analysis-1',
+  requirements: [{ requirement_id: 'req-1' }],
+  risks: [{ risk_id: 'risk-1' }, { risk_id: 'risk-2' }],
+  testpoints: [{ testpoint_id: 'tp-1' }],
+  questions: [],
+  gaps: [],
+  cases: [{
+    case_id: 'case-1',
+    title: '打开商店',
+    review_status: 'DRAFT',
+    approved: false,
+    preconditions: ['已登录'],
+    steps: ['点击商店'],
+    expectation: { assertions: [{ assertion_id: 'assert-1', description: '商店打开' }] },
+  }],
+};
+const ANALYSIS_RUN = {
+  status: 'PASS',
+  counts: { requirements: 1, risks: 2, testpoints: 1, cases: 1, questions: 0, gaps: 0 },
+};
+
+function tmpDir(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'checkproblem-m1-requests-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function textMessage(id, text, sender = 'ou_sender') {
+  return {
+    message_id: id,
+    msg_type: 'text',
+    body: { content: JSON.stringify({ text }) },
+    sender: { id: sender, sender_type: 'user' },
+  };
+}
+
+function fileMessage(id, fileName, { sender = 'ou_sender', fileSize = 2048 } = {}) {
+  return {
+    message_id: id,
+    msg_type: 'file',
+    body: {
+      content: JSON.stringify({ file_key: `file_${id}`, file_name: fileName, file_size: fileSize }),
+    },
+    sender: { id: sender, sender_type: 'user' },
+  };
+}
+
+function makeHarness(t, {
+  bridgeResult, bridgeGate, analyzeResult, analyzeRun = ANALYSIS_RUN, analyzeAnalysis = ANALYSIS,
+  m1Overrides = {}, larkOverrides = {},
+} = {}) {
+  const dir = tmpDir(t);
+  const m1 = {
+    enabled: true,
+    allowedSenders: ['ou_sender'],
+    reviewers: ['ou_sender', 'ou_reviewer'],
+    model: { allow: false },
+    limits: {
+      maxDocumentBytes: 1024 * 1024,
+      maxCasesPerBatch: 50,
+      tapdCaseTimeoutMs: 15_000,
+      casePageSize: 5,
+    },
+    paths: { dir: join(dir, 'state', 'm1'), ledgerFile: join(dir, 'state', 'm1', 'ledger.json') },
+    ...m1Overrides,
+  };
+  const config = {
+    chatId: 'oc_chat',
+    triggerKeyword: '蔡龙',
+    m1,
+    paths: { imagesDir: join(dir, 'tmp') },
+  };
+  const store = openM1Store(m1.paths.ledgerFile, { dir: m1.paths.dir });
+  const larkCalls = [];
+  const lark = {
+    async reply(messageId, text) {
+      larkCalls.push({ op: 'reply', messageId, text });
+      return { messageId: 'om_reply' };
+    },
+    async sendCard(chatId, card) {
+      larkCalls.push({ op: 'sendCard', chatId, card });
+      return { messageId: 'om_card' };
+    },
+    async updateCard(messageId, card) {
+      larkCalls.push({ op: 'updateCard', messageId, card });
+      return { messageId };
+    },
+    async downloadFile({ messageId, fileKey, outputPath }) {
+      larkCalls.push({ op: 'downloadFile', messageId, fileKey, outputPath });
+      mkdirSync(dirname(outputPath), { recursive: true });
+      writeFileSync(outputPath, 'document-bytes');
+      return { path: outputPath, size: 10 };
+    },
+    ...larkOverrides,
+  };
+  const bridgeCalls = [];
+  const bridge = {
+    async extractDocument({ input, outputDir }) {
+      bridgeCalls.push({ op: 'extract', input, outputDir });
+      if (bridgeGate) await bridgeGate;
+      if (bridgeResult && !bridgeResult.ok) return bridgeResult;
+      mkdirSync(outputDir, { recursive: true });
+      writeFileSync(join(outputDir, 'document-manifest.json'), JSON.stringify(MANIFEST));
+      writeFileSync(join(outputDir, 'source.json'), JSON.stringify(SOURCE));
+      return bridgeResult ?? { ok: true };
+    },
+    async analyzeDocument({ input, outputDir, allowModel }) {
+      bridgeCalls.push({ op: 'analyze', input, outputDir, allowModel });
+      if (analyzeResult && !analyzeResult.ok) return analyzeResult;
+      mkdirSync(outputDir, { recursive: true });
+      writeFileSync(join(outputDir, 'run.json'), JSON.stringify(analyzeRun));
+      writeFileSync(join(outputDir, 'analysis.json'), JSON.stringify(analyzeAnalysis));
+      return analyzeResult ?? { ok: true };
+    },
+    async reviewM1({ input, output, reviewer, decision, comment, caseIds }) {
+      bridgeCalls.push({ op: 'review', input, output, reviewer, decision, comment, caseIds });
+      const analysis = JSON.parse(readFileSync(input, 'utf8'));
+      const status = { approved: 'APPROVED', changes_requested: 'CHANGES_REQUESTED', rejected: 'REJECTED' }[decision];
+      for (const item of analysis.cases) {
+        if (!caseIds.includes(item.case_id)) continue;
+        item.review_status = status;
+        item.approved = decision === 'approved';
+      }
+      writeFileSync(output, JSON.stringify(analysis));
+      return { ok: true };
+    },
+    async recordResult({ analysis: analysisPath, result, output }) {
+      const payload = JSON.parse(readFileSync(result, 'utf8'));
+      bridgeCalls.push({ op: 'record', payload });
+      const data = JSON.parse(readFileSync(analysisPath, 'utf8'));
+      data.result_history = [...(data.result_history ?? []), payload];
+      writeFileSync(output, JSON.stringify(data));
+      return { ok: true };
+    },
+  };
+  const slot = createWorkSlot();
+  let now = 1_000_000;
+  const requests = createM1Requests({
+    config,
+    store,
+    bridge,
+    lark,
+    slot,
+    clock: () => now,
+    log: null,
+  });
+
+  return {
+    requests,
+    store,
+    larkCalls,
+    bridgeCalls,
+    slot,
+    advance: (ms) => { now += ms; },
+    dir,
+  };
+}
+
+const ops = (calls, op) => calls.filter((call) => call.op === op);
+const lastCard = (calls) => ops(calls, 'updateCard').at(-1)?.card;
+
+test('an unauthorized sender is refused and never opens a pending window', async (t) => {
+  const h = makeHarness(t);
+
+  const consumed = await h.requests.handleMessage(textMessage('om_1', 'M1提取', 'ou_stranger'));
+  const fileConsumed = await h.requests.handleMessage(fileMessage('om_2', '需求.docx', { sender: 'ou_stranger' }));
+
+  assert.equal(consumed, true);
+  assert.equal(fileConsumed, false);
+  assert.match(ops(h.larkCalls, 'reply')[0].text, /权限/);
+  assert.equal(h.store.list().length, 0);
+});
+
+test('the command opens a five minute file window', async (t) => {
+  const h = makeHarness(t);
+
+  const consumed = await h.requests.handleMessage(textMessage('om_1', '蔡龙：M1提取'));
+
+  assert.equal(consumed, true);
+  assert.match(ops(h.larkCalls, 'reply')[0].text, /5 分钟/);
+});
+
+test('a document without a pending command is left to the other flows', async (t) => {
+  const h = makeHarness(t);
+
+  assert.equal(await h.requests.handleMessage(fileMessage('om_1', '需求.docx')), false);
+  assert.equal(h.bridgeCalls.length, 0);
+});
+
+test('an expired window no longer accepts a document', async (t) => {
+  const h = makeHarness(t);
+  await h.requests.handleMessage(textMessage('om_1', 'M1提取'));
+
+  h.advance(5 * 60 * 1000 + 1);
+  assert.equal(await h.requests.handleMessage(fileMessage('om_2', '需求.docx')), false);
+  assert.equal(h.store.list().length, 0);
+});
+
+test('an unsupported file is refused but the window stays open', async (t) => {
+  const h = makeHarness(t);
+  await h.requests.handleMessage(textMessage('om_1', 'M1提取'));
+
+  assert.equal(await h.requests.handleMessage(fileMessage('om_2', '需求.pdf')), true);
+  assert.match(ops(h.larkCalls, 'reply').at(-1).text, /docx/);
+  assert.equal(h.store.list().length, 0);
+
+  assert.equal(await h.requests.handleMessage(fileMessage('om_3', '需求.docx')), true);
+  await h.requests.whenIdle();
+  assert.equal(h.store.list().length, 1);
+});
+
+test('an oversized document is refused before any extraction', async (t) => {
+  const h = makeHarness(t, { m1Overrides: { limits: { maxDocumentBytes: 1024 } } });
+  await h.requests.handleMessage(textMessage('om_1', 'M1提取'));
+
+  assert.equal(await h.requests.handleMessage(fileMessage('om_2', '需求.docx', { fileSize: 4096 })), true);
+  assert.match(ops(h.larkCalls, 'reply').at(-1).text, /大小上限/);
+  assert.equal(h.bridgeCalls.length, 0);
+});
+
+test('a valid document is extracted, stored and reported on the card', async (t) => {
+  const h = makeHarness(t);
+  await h.requests.handleMessage(textMessage('om_1', 'M1提取'));
+
+  assert.equal(await h.requests.handleMessage(fileMessage('om_2', '需求.docx')), true);
+  await h.requests.whenIdle();
+
+  const [run] = h.store.list();
+  assert.equal(run.status, 'extracted');
+  assert.equal(run.projectId, null);
+  assert.equal(run.analysisId, null);
+  assert.equal(run.file.fileName, '需求.docx');
+  assert.deepEqual(run.summary, {
+    sha256: MANIFEST.file_sha256,
+    extractorVersion: 'm1-documents-v1',
+    sections: 1,
+    blocks: 2,
+    sourceId: 'source-c6cea9f3ed755d9e2dfe',
+    modelAccess: false,
+  });
+
+  assert.equal(h.bridgeCalls.length, 1);
+  assert.equal(h.bridgeCalls[0].input, join(h.dir, 'state', 'm1', run.runId, 'source', '需求.docx'));
+  assert.equal(existsSync(h.bridgeCalls[0].input), true);
+  assert.equal(readFileSync(h.bridgeCalls[0].input, 'utf8'), 'document-bytes');
+
+  assert.equal(ops(h.larkCalls, 'sendCard').length, 1);
+  const card = lastCard(h.larkCalls);
+  assert.match(JSON.stringify(card), /抽取完成/);
+  assert.match(JSON.stringify(card), /章节：1/);
+});
+
+test('an extraction failure is recorded as a fixed code instead of throwing', async (t) => {
+  const h = makeHarness(t, { bridgeResult: { ok: false, code: 'M1_TIMEOUT', exitCode: 124 } });
+  await h.requests.handleMessage(textMessage('om_1', 'M1提取'));
+  await h.requests.handleMessage(fileMessage('om_2', '需求.docx'));
+  await h.requests.whenIdle();
+
+  const [run] = h.store.list();
+  assert.equal(run.status, 'extract_failed');
+  assert.equal(run.error, 'M1_TIMEOUT');
+  assert.match(JSON.stringify(lastCard(h.larkCalls)), /M1_TIMEOUT/);
+});
+
+test('a busy work slot is reported instead of starting a second extraction', async (t) => {
+  const h = makeHarness(t);
+  h.slot.tryStart('other-heavy-work', () => new Promise(() => {}));
+  await h.requests.handleMessage(textMessage('om_1', 'M1提取'));
+
+  assert.equal(await h.requests.handleMessage(fileMessage('om_2', '需求.docx')), true);
+  assert.match(ops(h.larkCalls, 'reply').at(-1).text, /其他任务/);
+  assert.equal(h.store.list().length, 0);
+});
+
+test('messages sent by an app are never treated as M1 input', async (t) => {
+  const h = makeHarness(t);
+  const message = textMessage('om_1', 'M1提取');
+  message.sender.sender_type = 'app';
+
+  assert.equal(await h.requests.handleMessage(message), false);
+  assert.equal(h.larkCalls.length, 0);
+});
+
+test('whenIdle waits for a slow extraction instead of returning early', async (t) => {
+  let release = () => {};
+  const gate = new Promise((resolve) => { release = resolve; });
+  const h = makeHarness(t, { bridgeGate: gate });
+  await h.requests.handleMessage(textMessage('om_1', 'M1提取'));
+  await h.requests.handleMessage(fileMessage('om_2', '需求.docx'));
+
+  let idle = false;
+  const waiting = h.requests.whenIdle().then(() => { idle = true; });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(idle, false, 'whenIdle must not resolve while the extraction is still running');
+  assert.equal(h.store.list()[0].status, 'extracting');
+
+  release();
+  await waiting;
+  assert.equal(h.store.list()[0].status, 'extracted');
+});
+
+test('flush turns an extraction interrupted by a crash into a fixed failure', async (t) => {
+  const h = makeHarness(t);
+  const run = h.store.create({
+    chatId: 'oc_chat',
+    messageId: 'om_old',
+    initiator: 'ou_sender',
+    projectId: null,
+  });
+  h.store.update(run.runId, (record) => {
+    record.status = 'extracting';
+    record.file = { fileName: '旧需求.docx', bytes: 1 };
+    record.cardMessageId = 'om_card';
+  });
+
+  await h.requests.flush();
+
+  const [after] = h.store.list();
+  assert.equal(after.status, 'extract_failed');
+  assert.equal(after.error, 'M1_INTERRUPTED');
+  assert.match(JSON.stringify(lastCard(h.larkCalls)), /M1_INTERRUPTED/);
+
+  await h.requests.flush();
+  assert.equal(h.store.list()[0].status, 'extract_failed');
+  assert.equal(ops(h.larkCalls, 'updateCard').length, 1, 'flush is idempotent');
+});
+
+test('a download failure is recorded as a fixed code instead of staying in progress', async (t) => {
+  const h = makeHarness(t, {
+    larkOverrides: {
+      async downloadFile() {
+        throw new Error('token=secret');
+      },
+    },
+  });
+  await h.requests.handleMessage(textMessage('om_1', 'M1提取'));
+  await h.requests.handleMessage(fileMessage('om_2', '需求.docx'));
+  await h.requests.whenIdle();
+
+  const [run] = h.store.list();
+  assert.equal(run.status, 'extract_failed');
+  assert.equal(run.error, 'M1_DOWNLOAD_FAILED');
+  assert.match(JSON.stringify(lastCard(h.larkCalls)), /M1_DOWNLOAD_FAILED/);
+  assert.equal(JSON.stringify(lastCard(h.larkCalls)).includes('secret'), false);
+});
+
+test('M1分析 without model permission falls back to extraction', async (t) => {
+  const h = makeHarness(t);
+
+  assert.equal(await h.requests.handleMessage(textMessage('om_1', 'M1分析')), true);
+  assert.match(ops(h.larkCalls, 'reply')[0].text, /未授权模型分析/);
+
+  await h.requests.handleMessage(fileMessage('om_2', '需求.docx'));
+  await h.requests.whenIdle();
+
+  const [run] = h.store.list();
+  assert.equal(run.kind, 'extract');
+  assert.equal(run.status, 'extracted');
+  assert.deepEqual(h.bridgeCalls.map((call) => call.op), ['extract']);
+});
+
+test('M1分析 with permission drafts cases and shows the case-list button', async (t) => {
+  const h = makeHarness(t, { m1Overrides: { model: { allow: true } } });
+  await h.requests.handleMessage(textMessage('om_1', 'M1分析'));
+  await h.requests.handleMessage(fileMessage('om_2', '需求.docx'));
+  await h.requests.whenIdle();
+
+  const [run] = h.store.list();
+  assert.equal(run.kind, 'analyze');
+  assert.equal(run.status, 'drafted');
+  assert.equal(run.analysisId, 'analysis-1');
+  assert.equal(run.counts.cases, 1);
+  assert.equal(h.store.readArtifact(run.runId, 'analysis').analysis_id, 'analysis-1');
+
+  const analyzeCall = h.bridgeCalls.find((call) => call.op === 'analyze');
+  assert.equal(analyzeCall.allowModel, true);
+  assert.equal(analyzeCall.input, join(h.dir, 'state', 'm1', run.runId, 'source', '需求.docx'));
+  assert.equal(existsSync(analyzeCall.input), true);
+
+  const card = JSON.stringify(lastCard(h.larkCalls));
+  assert.match(card, /草稿完成/);
+  assert.match(card, /用例列表/);
+});
+
+test('a BLOCKED analysis run is recorded with its fixed category', async (t) => {
+  const h = makeHarness(t, {
+    m1Overrides: { model: { allow: true } },
+    analyzeRun: { status: 'BLOCKED', category: 'MODEL_ACCESS_NOT_AUTHORIZED', counts: {} },
+  });
+  await h.requests.handleMessage(textMessage('om_1', 'M1分析'));
+  await h.requests.handleMessage(fileMessage('om_2', '需求.docx'));
+  await h.requests.whenIdle();
+
+  const [run] = h.store.list();
+  assert.equal(run.status, 'analysis_failed');
+  assert.equal(run.error, 'MODEL_ACCESS_NOT_AUTHORIZED');
+  assert.match(JSON.stringify(lastCard(h.larkCalls)), /MODEL_ACCESS_NOT_AUTHORIZED/);
+});
+
+test('an analysis call failure is recorded as a fixed code', async (t) => {
+  const h = makeHarness(t, {
+    m1Overrides: { model: { allow: true } },
+    analyzeResult: { ok: false, code: 'M1_TIMEOUT', exitCode: 124 },
+  });
+  await h.requests.handleMessage(textMessage('om_1', 'M1分析'));
+  await h.requests.handleMessage(fileMessage('om_2', '需求.docx'));
+  await h.requests.whenIdle();
+
+  const [run] = h.store.list();
+  assert.equal(run.status, 'analysis_failed');
+  assert.equal(run.error, 'M1_TIMEOUT');
+});
+
+function draftedRun(h, { analysis = ANALYSIS } = {}) {
+  const run = h.store.create({
+    chatId: 'oc_chat',
+    messageId: 'om_file',
+    initiator: 'ou_sender',
+    projectId: null,
+  });
+  h.store.writeArtifact(run.runId, 'analysis', analysis);
+  h.store.update(run.runId, (record) => {
+    record.status = 'drafted';
+    record.kind = 'analyze';
+    record.analysisId = analysis.analysis_id;
+    record.cardMessageId = 'om_card';
+    record.counts = { cases: analysis.cases.length };
+  });
+  return h.store.get(run.runId);
+}
+
+function cardEvent(run, action, extra = {}) {
+  return {
+    type: 'card.action.trigger',
+    chat_id: run.chatId,
+    message_id: run.cardMessageId,
+    operator_id: 'ou_reviewer',
+    action_value: JSON.stringify({
+      workflow: 'm1', action, runId: run.runId, revision: run.revision, page: 0, ...extra,
+    }),
+  };
+}
+
+function replyMessage(text, parentId) {
+  return {
+    message_id: 'om_reply',
+    msg_type: 'text',
+    parent_id: parentId,
+    body: { content: JSON.stringify({ text }) },
+    sender: { id: 'ou_reviewer', sender_type: 'user' },
+  };
+}
+
+test('the case list and case detail update the same card', async (t) => {
+  const h = makeHarness(t);
+  const run = draftedRun(h);
+
+  assert.equal(h.requests.enqueue(cardEvent(run, 'list')), true);
+  await h.requests.whenIdle();
+  assert.match(JSON.stringify(lastCard(h.larkCalls)), /打开商店/);
+
+  assert.equal(h.requests.enqueue(cardEvent(run, 'detail', { caseId: 'case-1' })), true);
+  await h.requests.whenIdle();
+  const text = JSON.stringify(lastCard(h.larkCalls));
+  assert.match(text, /已登录/);
+  assert.match(text, /点击商店/);
+  assert.equal(text.includes('"action":"approve"'), true);
+});
+
+test('a stale revision is refused and the card is repainted at the current one', async (t) => {
+  const h = makeHarness(t);
+  const run = draftedRun(h);
+  const stale = cardEvent(run, 'detail', { caseId: 'case-1' });
+  stale.action_value = stale.action_value.replace(`"revision":${run.revision}`, '"revision":0');
+
+  assert.equal(h.requests.enqueue(stale), true);
+  await h.requests.whenIdle();
+
+  assert.equal(ops(h.larkCalls, 'updateCard').length, 1);
+  assert.equal(JSON.stringify(lastCard(h.larkCalls)).includes(`"revision":${run.revision}`), true);
+});
+
+test('a non-reviewer cannot approve', async (t) => {
+  const h = makeHarness(t);
+  const run = draftedRun(h);
+  const event = cardEvent(run, 'approve', { caseId: 'case-1' });
+  event.operator_id = 'ou_stranger';
+
+  assert.equal(h.requests.enqueue(event), true);
+  await h.requests.whenIdle();
+  assert.equal(h.bridgeCalls.some((call) => call.op === 'review'), false);
+  assert.match(ops(h.larkCalls, 'reply').at(-1).text, /审核/);
+});
+
+test('approving a case reviews exactly that case and refreshes the card', async (t) => {
+  const h = makeHarness(t);
+  const run = draftedRun(h);
+
+  assert.equal(h.requests.enqueue(cardEvent(run, 'approve', { caseId: 'case-1' })), true);
+  await h.requests.whenIdle();
+
+  const review = h.bridgeCalls.find((call) => call.op === 'review');
+  assert.deepEqual(review.caseIds, ['case-1']);
+  assert.equal(review.decision, 'approved');
+  assert.equal(review.reviewer, 'ou_reviewer');
+  assert.equal(h.store.readArtifact(run.runId, 'analysis').cases[0].review_status, 'APPROVED');
+  assert.equal(h.store.get(run.runId).status, 'reviewing');
+  assert.match(JSON.stringify(lastCard(h.larkCalls)), /已通过/);
+});
+
+test('rejecting asks for a thread comment and applies it', async (t) => {
+  const h = makeHarness(t);
+  const run = draftedRun(h);
+
+  assert.equal(h.requests.enqueue(cardEvent(run, 'reject', { caseId: 'case-1' })), true);
+  await h.requests.whenIdle();
+  assert.match(JSON.stringify(lastCard(h.larkCalls)), /请回复本条消息/);
+
+  assert.equal(await h.requests.handleMessage(replyMessage('不符合需求', 'om_card')), true);
+  await h.requests.whenIdle();
+
+  const review = h.bridgeCalls.find((call) => call.op === 'review');
+  assert.equal(review.decision, 'rejected');
+  assert.equal(review.comment, '不符合需求');
+  assert.equal(h.store.readArtifact(run.runId, 'analysis').cases[0].review_status, 'REJECTED');
+});
+
+test('an expired comment prompt refuses the reply but still consumes it', async (t) => {
+  const h = makeHarness(t);
+  const run = draftedRun(h);
+  h.requests.enqueue(cardEvent(run, 'changes_requested', { caseId: 'case-1' }));
+  await h.requests.whenIdle();
+
+  h.advance(5 * 60 * 1000 + 1);
+  assert.equal(await h.requests.handleMessage(replyMessage('补充步骤', 'om_card')), true);
+  assert.match(ops(h.larkCalls, 'reply').at(-1).text, /超时/);
+  assert.equal(h.bridgeCalls.some((call) => call.op === 'review'), false);
+});
+
+test('a result reply is parsed, recorded and stored', async (t) => {
+  const h = makeHarness(t);
+  const analysis = structuredClone(ANALYSIS);
+  analysis.cases[0].review_status = 'APPROVED';
+  analysis.cases[0].approved = true;
+  analysis.provenance = { output_digest: 'a'.repeat(64) };
+  const run = draftedRun(h, { analysis });
+
+  assert.equal(h.requests.enqueue(cardEvent(run, 'result', { caseId: 'case-1' })), true);
+  await h.requests.whenIdle();
+  assert.match(JSON.stringify(lastCard(h.larkCalls)), /结果登记/);
+
+  const reply = replyMessage('1 PASS 商店正常打开\n证据：om_evidence1', 'om_card');
+  assert.equal(await h.requests.handleMessage(reply), true);
+  await h.requests.whenIdle();
+
+  const record = h.bridgeCalls.find((call) => call.op === 'record');
+  assert.equal(record.payload.decision, 'PASS');
+  assert.equal(record.payload.case_id, 'case-1');
+  assert.deepEqual(record.payload.evidence_ids, ['om_evidence1']);
+  assert.equal(h.store.readArtifact(run.runId, 'analysis').result_history.length, 1);
+  assert.equal(h.store.get(run.runId).status, 'result_recorded');
+});
+
+test('PASS/FAIL on a case that is not approved is refused before the CLI', async (t) => {
+  const h = makeHarness(t);
+  const analysis = structuredClone(ANALYSIS);
+  analysis.provenance = { output_digest: 'a'.repeat(64) };
+  const run = draftedRun(h, { analysis });
+  h.requests.enqueue(cardEvent(run, 'result', { caseId: 'case-1' }));
+  await h.requests.whenIdle();
+
+  assert.equal(await h.requests.handleMessage(replyMessage('1 PASS 正常\n证据：om_e1', 'om_card')), true);
+  await h.requests.whenIdle();
+  assert.equal(h.bridgeCalls.some((call) => call.op === 'record'), false);
+  assert.match(ops(h.larkCalls, 'reply').at(-1).text, /APPROVED/);
+});
+
+test('a later review is still allowed after a result was recorded', async (t) => {
+  const h = makeHarness(t);
+  const run = draftedRun(h);
+  h.store.update(run.runId, (record) => {
+    record.status = 'result_recorded';
+  });
+  const current = h.store.get(run.runId);
+
+  assert.equal(h.requests.enqueue(cardEvent(current, 'approve', { caseId: 'case-1' })), true);
+  await h.requests.whenIdle();
+
+  assert.equal(h.bridgeCalls.some((call) => call.op === 'review'), true);
+  assert.equal(h.store.get(run.runId).status, 'result_recorded');
+});

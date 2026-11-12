@@ -12,6 +12,16 @@ import { delimiter, join } from 'node:path';
 import { run } from './runner.js';
 
 const DECISIONS = new Set(['approved', 'changes_requested', 'rejected']);
+const CASE_ID = /^[A-Za-z0-9_-]{1,80}$/;
+
+function caseArgs(caseIds) {
+  if (caseIds === undefined) return [];
+  if (!Array.isArray(caseIds) || caseIds.length === 0) throw new Error('M1_CASE_ID_INVALID');
+  for (const caseId of caseIds) {
+    if (typeof caseId !== 'string' || !CASE_ID.test(caseId)) throw new Error('M1_CASE_ID_INVALID');
+  }
+  return caseIds.flatMap((caseId) => ['--case-id', caseId]);
+}
 
 function pythonPath(packageRoot) {
   const own = join(packageRoot, 'src');
@@ -84,7 +94,7 @@ export function createM1Bridge({ python, log, runImpl = run, readFile = readFile
         required(output, 'output'), python.timeoutMs);
     },
 
-    async reviewM1({ input, output, reviewer, decision, comment }) {
+    async reviewM1({ input, output, reviewer, decision, comment, caseIds }) {
       if (!DECISIONS.has(decision)) throw new Error('M1_DECISION_INVALID');
       return withOutput('review-m1', [
         required(input, 'input'),
@@ -96,6 +106,7 @@ export function createM1Bridge({ python, log, runImpl = run, readFile = readFile
         decision,
         '--comment',
         required(comment, 'comment'),
+        ...caseArgs(caseIds),
       ], required(output, 'output'), python.timeoutMs);
     },
 

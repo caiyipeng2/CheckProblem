@@ -29,6 +29,9 @@ import { createTapdStories } from '../src/tapd-stories.js';
 import { createRequirementSubmitter } from '../src/requirement-submit.js';
 import { requirementTargets } from '../src/requirement-config.js';
 import { createRequirementRequests } from '../src/requirement-requests.js';
+import { openM1Store } from '../src/m1-store.js';
+import { createM1Bridge } from '../src/m1-bridge.js';
+import { createM1Requests } from '../src/m1-requests.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -92,14 +95,18 @@ if (tapd) {
 // must not write to TAPD or submit a batch, so the flow stays off there too —
 // 拆分需求 is then skipped by the engine's own planning-command guard.
 let requirements = null;
-// One heavy-work slot for the whole process: 故障排查 and 需求拆分 share it. It is
-// created only with the requirement flow; without one the engine creates its own,
-// exactly as before this feature.
+let m1 = null;
+// One heavy-work slot for the whole process: 故障排查, 需求拆分 and M1 share it.
+// It is created only when at least one extra flow is enabled; without one the
+// engine creates its own, exactly as before these features.
 let workSlot = null;
+const m1Enabled = config.m1?.enabled === true && !config.dryRun;
+if ((config.requirements && !config.dryRun) || m1Enabled) {
+  workSlot = createWorkSlot({ log });
+}
 if (config.requirements && !config.dryRun) {
   const settings = config.requirements;
   const store = openRequirementStore(settings.paths.stateFile);
-  workSlot = createWorkSlot({ log });
   const documents = createPlanningDocumentReader({
     run,
     resourceReaders: createCliResourceReaders({ run }),
@@ -160,6 +167,24 @@ if (config.requirements && !config.dryRun) {
   log.info('requirements disabled by --dry-run: no TAPD writes and no submissions');
 }
 
+if (m1Enabled) {
+  const settings = config.m1;
+  const store = openM1Store(settings.paths.ledgerFile, { dir: settings.paths.dir });
+  const bridge = createM1Bridge({ python: settings.python, log });
+  m1 = createM1Requests({
+    config,
+    store,
+    bridge,
+    lark,
+    slot: workSlot,
+    clock: () => Date.now(),
+    log,
+  });
+  log.info('m1 enabled for document extraction only');
+} else if (config.m1?.enabled) {
+  log.info('m1 disabled by --dry-run');
+}
+
 const selectedRepo = (selection) => config.projects
   ? selectProject(config, selection?.id, selection?.branch)
   : config.repo;
@@ -197,6 +222,7 @@ const engine = createEngine({
   tapd,
   slot: workSlot,
   requirements,
+  m1,
 });
 
 const ALARM_AFTER_FAILURES = 5;

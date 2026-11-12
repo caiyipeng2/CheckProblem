@@ -154,3 +154,40 @@ test('logs carry the command and exit code but never child output', async () => 
   assert.deepEqual(logs, ['m1-bridge: extract-document-m1 exit 3']);
   assert.equal(logs.join('\n').includes('secret'), false);
 });
+
+test('reviewM1 can target explicit case ids', async () => {
+  const out = outputFile('review');
+  const { bridge, calls } = harness({ files: { [out]: '{"status":"PASS"}' } });
+
+  await bridge.reviewM1({
+    input: 'a.json',
+    output: out,
+    reviewer: 'ou_r',
+    decision: 'approved',
+    comment: 'ok',
+    caseIds: ['case-1', 'case-2'],
+  });
+
+  assert.deepEqual(argsOf(calls[0]).slice(2), [
+    'review-m1', 'a.json', '--output', out,
+    '--reviewer', 'ou_r', '--decision', 'approved', '--comment', 'ok',
+    '--case-id', 'case-1', '--case-id', 'case-2',
+  ]);
+});
+
+test('an unsafe case id is rejected before any process starts', async () => {
+  const { bridge, calls } = harness();
+
+  await assert.rejects(
+    () => bridge.reviewM1({
+      input: 'a.json',
+      output: 'o.json',
+      reviewer: 'ou_r',
+      decision: 'approved',
+      comment: 'ok',
+      caseIds: ['case-1; rm -rf /'],
+    }),
+    /M1_CASE_ID_INVALID/,
+  );
+  assert.equal(calls.length, 0);
+});

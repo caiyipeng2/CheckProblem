@@ -1,6 +1,6 @@
 # 蔡龙 × AI-Test-Agent M1 完整接入 — 设计文档
 
-日期：2026-11-12 ｜ 状态：方案已确认；第 1 步（config/store/bridge/完整性矩阵）已实施并通过全量测试；后续步骤待逐项推进
+日期：2026-11-12 ｜ 状态：方案已确认；第 1–3 步（配置/台账/桥、路由与抽取、分析/审核/结果登记）已实施并通过全量测试；TAPD 联动与文档留存待后续步骤
 分支：`feat/m1-bot-integration`（worktree `.worktrees/m1-integration`）
 关联：`docs/superpowers/specs/2026-10-28-lark-code-agent-design.md`、`2026-10-29-tapd-bug-integration-design.md`、`2026-10-30-planning-document-story-decomposition-design.md`
 
@@ -256,10 +256,20 @@ any → handoff_blocked | handoff_ready（显式按钮，不自动）
 
 ### 6.6 结果登记
 
-- 逐断言登记，不提供「整案通过」的快捷方式；每个断言写入 `PASS`、`FAIL` 或 `BLOCKED`。
-- `FAIL` 必须填实际结果；`BLOCKED` 必须填原因；证据用飞书 message_id 列表（可选）。
-- 调 `record-m1-result` 追加结果，Python 侧校验失败时保留原分析，只回固定错误码。
-- 同一用例可多次登记，结果按追加时间排序；TAPD 缺陷按钮只对最新一次 `FAIL` 出现，且每条结果只允许一张缺陷单。
+- 逐断言登记，不提供「整案通过」的快捷方式。
+- 卡片先展示断言清单与填写格式，审核人在卡片线程内回复（不依赖卡片表单回调）：
+
+  ```
+  1 PASS 实际表现
+  2 FAIL 实际表现
+  证据：om_xxx, om_yyy
+  ```
+
+  整体阻塞时首行写 `BLOCKED 阻塞原因`，其余断言自动记为 BLOCKED。
+- 每条断言必须覆盖且只出现一次；`PASS` 要求全部断言 PASS，`FAIL` 要求至少一条 FAIL，混合 BLOCKED 且无 FAIL 时要求改用 BLOCKED 形式。
+- `PASS`/`FAIL` 必须提供飞书证据 message_id（`om_…`），且该用例必须已 `APPROVED`；`BLOCKED` 必须提供原因，可在未通过审核时登记。
+- 解析失败只回复固定错误码（`M1_RESULT_*`），保留登记提示，允许重新回复。
+- 结果通过 `record-m1-result` 追加到分析的 `result_history`，台账状态记为 `result_recorded`；之后仍可继续审核其他用例。
 
 ### 6.7 缺口报告与导出
 
@@ -515,7 +525,7 @@ state/m1/
 | --- | --- | --- |
 | TAPD Bearer 调 `/tcases` | 测试 workspace 创建→查询→abandon | 不启用 TAPD 用例功能 |
 | `docs +create/update/search` | 私测群创建、覆盖、检索 | 关闭 `doc.enabled`，其余功能不受影响 |
-| 卡片表单回调 | 私测群提交一次结果表单 | 退回按钮 + 文本方案 |
+| 线程回复识别 | 私测群对卡片回复一次结果/审核意见 | 若 `parent_id` 不匹配，改为按引用消息 id 解析 |
 | 缺陷自定义字段 | 测试 workspace 建一张缺陷 | 缺失字段留空，不猜值 |
 
 ## 附录 B：术语

@@ -45,7 +45,7 @@ function contextLine(msg) {
 
 export function createEngine({
   config, lark, syncRepo, runAnalysis, state, clock, log, saveState, retrieve, listBranches,
-  tapd = null, slot = null, requirements = null,
+  tapd = null, slot = null, requirements = null, m1 = null,
 }) {
   // One heavy-work slot for the whole process: 故障排查 and 需求拆分 share it, so
   // the entry point creates it once and hands the very same object to both.
@@ -121,6 +121,17 @@ export function createEngine({
       // A broken requirement step must not cost the bug flow its poll; the
       // planning-command guard below still keeps the command out of it.
       log?.error?.(`requirement message handling failed: ${err?.message ?? err}`);
+      return false;
+    }
+  }
+  // M1 is consulted second: its commands and file windows are disjoint from the
+  // requirement flow, and `true` means the message belongs to M1.
+  async function m1Consumed(message) {
+    if (!m1 || typeof m1.handleMessage !== 'function') return false;
+    try {
+      return (await m1.handleMessage(message)) === true;
+    } catch (err) {
+      log?.error?.(`m1 message handling failed: ${err?.message ?? err}`);
       return false;
     }
   }
@@ -310,6 +321,13 @@ export function createEngine({
             log?.error?.(`requirement flush failed: ${err?.message ?? err}`);
           }
         }
+        if (m1) {
+          try {
+            await m1.flush?.();
+          } catch (err) {
+            log?.error?.(`m1 flush failed: ${err?.message ?? err}`);
+          }
+        }
         firstTick = false;
         // Only now may a card press start an analysis: the crash-recovery check
         // above has already run, so a live `running` job is never misread.
@@ -339,6 +357,11 @@ export function createEngine({
           // The requirement workflow is offered every message before the bug
           // flow looks at it; a consumed message is simply seen.
           if (await requirementConsumed(message)) {
+            markSeen(state, message);
+            saveState(state);
+            continue;
+          }
+          if (await m1Consumed(message)) {
             markSeen(state, message);
             saveState(state);
             continue;
@@ -398,6 +421,11 @@ export function createEngine({
       let runningNotified = false;
       for (const message of unseen) {
         if (await requirementConsumed(message)) {
+          markSeen(state, message);
+          saveState(state);
+          continue;
+        }
+        if (await m1Consumed(message)) {
           markSeen(state, message);
           saveState(state);
           continue;
@@ -466,6 +494,7 @@ export function createEngine({
       guard += 1;
       await Promise.allSettled([...runTasks]);
       await requirements?.whenIdle?.();
+      await m1?.whenIdle?.();
       await cards?.whenIdle?.();
       if (runTasks.size === 0 && !workSlot.isBusy()) return;
       await workSlot.whenIdle();
@@ -496,8 +525,13 @@ export function createEngine({
     enqueueCardAction: (event) => {
       const workflow = workflowOf(event);
       if (workflow !== null) {
-        if (workflow !== 'requirements') return false;
-        return requirements ? requirements.enqueue(event) === true : false;
+        if (workflow === 'requirements') {
+          return requirements ? requirements.enqueue(event) === true : false;
+        }
+        if (workflow === 'm1') {
+          return m1 ? m1.enqueue(event) === true : false;
+        }
+        return false;
       }
       return cards?.enqueue(event) ?? false;
     },

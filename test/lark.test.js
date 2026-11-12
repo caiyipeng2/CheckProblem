@@ -395,3 +395,39 @@ test('downloadImage is suppressed under dryRun and refuses unsafe ids', async ()
   }
   assert.equal(calls.length, 0);
 });
+
+test('downloadFile saves a message file through the download shortcut', async () => {
+  const { calls, run } = capture(() => envelope({ saved_path: 'C:/tmp/req.docx', size_bytes: 2048 }));
+  const lark = createLark({ run });
+
+  const res = await lark.downloadFile({
+    messageId: 'om_1',
+    fileKey: 'file_v3_abc-123',
+    outputPath: 'C:/temp/m1/run-1-file_v3_abc-123',
+  });
+
+  assert.deepEqual(res, { path: 'C:/tmp/req.docx', size: 2048 });
+  assert.equal(calls.length, 1);
+  const { args } = calls[0];
+  assert.deepEqual(args.slice(0, 2), ['im', '+messages-resources-download']);
+  assert.equal(flag(args, '--type'), 'file');
+  assert.equal(flag(args, '--file-key'), 'file_v3_abc-123');
+  assert.equal(flag(args, '--output'), 'C:/temp/m1/run-1-file_v3_abc-123');
+});
+
+test('downloadFile is suppressed under dryRun and refuses unsafe ids', async () => {
+  const { calls, run } = capture(() => envelope({ saved_path: 'C:/tmp/x.docx' }));
+  const dry = createLark({ run, dryRun: true, log: { info() {}, warn() {} } });
+  assert.deepEqual(await dry.downloadFile({ messageId: 'om_1', fileKey: 'file_a', outputPath: 'p' }), { path: '' });
+  assert.equal(calls.length, 0);
+
+  const lark = createLark({ run });
+  for (const bad of [
+    { messageId: 'om_1; rm -rf /', fileKey: 'file_a', outputPath: 'p' },
+    { messageId: 'om_1', fileKey: 'file_a && whoami', outputPath: 'p' },
+    { messageId: 'om_1', fileKey: 'file_a', outputPath: '' },
+  ]) {
+    await assert.rejects(() => lark.downloadFile(bad), LarkError);
+  }
+  assert.equal(calls.length, 0);
+});

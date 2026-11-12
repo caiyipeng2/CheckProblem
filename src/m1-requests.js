@@ -1,0 +1,794 @@
+// M1 coordinator. Extraction and model analysis share one flow: an explicit
+// command opens a short file window, the next document from the same sender is
+// staged locally, then handed to the Python package. Review and TAPD writes are
+// added by the following steps.
+//
+// Policy kept here, not in the cards:
+//   - only allowed senders can open a window or feed it a document;
+//   - one heavy operation at a time through the shared work slot;
+//   - the model is called only with an explicit `M1分析` and `model.allow`;
+//   - failures are stored as fixed codes, never as child or model text.
+
+import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+import {
+  buildAnalysisCard,
+  buildCaseDetailCard,
+  buildCaseListCard,
+  buildCommentPromptCard,
+  buildExtractCard,
+  buildResultPromptCard,
+} from './m1-cards.js';
+import {
+  allowedDocument,
+  extractFileAttachment,
+  m1CommandOf,
+  safeSourceName,
+} from './m1-input.js';
+import { parseResultReply } from './m1-result-input.js';
+import { extractPlainText } from './trigger.js';
+
+const PENDING_TTL_MS = 5 * 60 * 1000;
+
+const NOTICES = {
+  filePrompt: '请在本群发送 DOCX / Markdown / TXT 文件（5 分钟内有效）。',
+  forbidden: '你没有 M1 提取权限。',
+  busy: '正在处理其他任务，请稍后再试。',
+  badType: '只支持 .docx、.md、.markdown、.txt 文件，请重新发送。',
+  tooLarge: '文件超过大小上限，请拆分或压缩后重发。',
+  modelNotAllowed: '未授权模型分析，本次只做本地抽取，不调用模型。',
+  reviewerOnly: '只有配置的 M1 审核人可以操作。',
+  notReviewable: '当前分析状态不可审核。',
+  promptExpired: '该操作已超时，请重新点击卡片。',
+  invalidComment: '审核意见需要 1-500 字。',
+  resultNeedsApproved: 'M1_RESULT_REQUIRES_APPROVED：PASS/FAIL 需要先通过该用例审核。',
+};
+
+const PROMPT_TTL_MS = 5 * 60 * 1000;
+const DECISION_ACTIONS = new Set(['approve', 'changes_requested', 'reject']);
+const NAV_ACTIONS = new Set(['list', 'detail']);
+const REVIEWABLE = new Set(['drafted', 'reviewing', 'result_recorded']);
+const ACTIONS = new Set([...DECISION_ACTIONS, ...NAV_ACTIONS, 'result']);
+const CASE_ACTIONS = new Set(['detail', 'approve', 'changes_requested', 'reject', 'result']);
+const DECISIONS = { approve: 'approved', changes_requested: 'changes_requested', reject: 'rejected' };
+const VALUE_KEYS = ['workflow', 'action', 'runId', 'caseId', 'page', 'revision'];
+const RUN_ID = /^[A-Za-z0-9-]{1,80}$/;
+const CASE_ID = /^case-[A-Za-z0-9_-]{1,80}$/;
+
+const RUNNING_STATUS = { extract: 'extracting', analyze: 'analyzing' };
+const FAILED_STATUS = { extract: 'extract_failed', analyze: 'analysis_failed' };
+const FALLBACK_ERROR = { extract: 'M1_EXTRACT_FAILED', analyze: 'M1_ANALYSIS_FAILED' };
+
+function safeCode(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9_]{1,80}$/.test(value) ? value : '';
+}
+
+export function createM1Requests({ config, store, bridge, lark, slot, clock = () => Date.now(), log = null } = {}) {
+  const m1 = config?.m1;
+  const enabled = m1?.enabled === true
+    && typeof store?.create === 'function'
+    && typeof bridge?.extractDocument === 'function'
+    && typeof lark?.sendCard === 'function'
+    && typeof slot?.tryStart === 'function';
+  const allowed = new Set(Array.isArray(m1?.allowedSenders) ? m1.allowedSenders : []);
+  const reviewers = new Set(Array.isArray(m1?.reviewers) ? m1.reviewers : []);
+  const modelAllowed = m1?.model?.allow === true;
+  const maxBytes = Number.isFinite(m1?.limits?.maxDocumentBytes)
+    ? m1.limits.maxDocumentBytes
+    : 20 * 1024 * 1024;
+
+  const tasks = new Set();
+  const pending = new Map();
+  const decisionPrompts = new Map();
+  const resultPrompts = new Map();
+
+  function logLine(level, message) {
+    const write = log?.[level] ?? log?.warn ?? log?.info;
+    if (typeof write !== 'function') return;
+    try {
+      write.call(log, message);
+    } catch {
+      // A broken logger must not cost a workflow step.
+    }
+  }
+
+  function track(work) {
+    const settled = Promise.resolve()
+      .then(work)
+      .then(() => true, (error) => {
+        logLine('error', `m1 step failed: ${error?.message ?? 'M1_INTERNAL'}`);
+        return false;
+      });
+    tasks.add(settled);
+    settled.then(() => tasks.delete(settled));
+    return settled;
+  }
+
+  async function notify(messageId, text) {
+    try {
+      await lark.reply(messageId, text);
+    } catch (error) {
+      logLine('warn', `m1 notice failed: ${error?.message ?? 'M1_NOTICE'}`);
+    }
+  }
+
+  async function showCard(chatId, card) {
+    try {
+      const sent = await lark.sendCard(chatId, card);
+      return typeof sent?.messageId === 'string' ? sent.messageId : '';
+    } catch (error) {
+      logLine('warn', `m1 card send failed: ${error?.message ?? 'M1_CARD'}`);
+      return '';
+    }
+  }
+
+  async function refreshCard(messageId, card) {
+    if (!messageId) return;
+    try {
+      await lark.updateCard(messageId, card);
+    } catch (error) {
+      logLine('warn', `m1 card update failed: ${error?.message ?? 'M1_CARD'}`);
+    }
+  }
+
+  async function beginRun({ message, file, actor, kind }) {
+    const run = store.create({
+      chatId: config.chatId,
+      messageId: message.message_id,
+      initiator: actor,
+      projectId: typeof config.defaultProjectId === 'string' ? config.defaultProjectId : null,
+    });
+    const status = RUNNING_STATUS[kind];
+    const shown = { fileName: file.fileName, bytes: file.fileSize };
+    const card = kind === 'analyze'
+      ? buildAnalysisCard({ status, file: shown, runId: run.runId })
+      : buildExtractCard({ status, file: shown, runId: run.runId });
+    const cardMessageId = await showCard(config.chatId, card);
+    const updated = store.update(run.runId, (record) => {
+      record.status = status;
+      record.kind = kind;
+      record.file = shown;
+      record.cardMessageId = cardMessageId;
+    });
+    return { run: updated, cardMessageId };
+  }
+
+  async function failRun({ runId, kind, file, errorCode, cardMessageId }) {
+    try {
+      store.update(runId, (run) => {
+        run.status = FAILED_STATUS[kind];
+        run.error = errorCode;
+      });
+    } catch (error) {
+      logLine('error', `m1 run update failed: ${error?.message ?? 'M1_STORE'}`);
+    }
+    const shown = { fileName: file.fileName, bytes: file.fileSize };
+    const card = kind === 'analyze'
+      ? buildAnalysisCard({ status: 'analysis_failed', file: shown, errorCode, runId })
+      : buildExtractCard({ status: 'extract_failed', file: shown, errorCode, runId });
+    await refreshCard(cardMessageId, card);
+  }
+
+  // Download, size-check and copy into the run directory. The temporary copy is
+  // removed here; callers only see a staged source path or a fixed error code.
+  async function stageDocument({ message, file, runId }) {
+    const tempPath = join(config.paths.imagesDir, 'm1', `${runId}-${file.fileKey}`);
+    const sourceDir = join(m1.paths.dir, runId, 'source');
+    let savedPath = tempPath;
+    try {
+      let downloaded;
+      try {
+        mkdirSync(dirname(tempPath), { recursive: true });
+        downloaded = await lark.downloadFile({
+          messageId: message.message_id,
+          fileKey: file.fileKey,
+          outputPath: tempPath,
+        });
+      } catch (error) {
+        logLine('warn', `m1 download failed: ${error?.message ?? 'M1_DOWNLOAD_FAILED'}`);
+        return { ok: false, code: 'M1_DOWNLOAD_FAILED' };
+      }
+      if (typeof downloaded?.path === 'string' && downloaded.path !== '') {
+        savedPath = downloaded.path;
+      }
+      let bytes;
+      try {
+        bytes = statSync(savedPath).size;
+      } catch {
+        return { ok: false, code: 'M1_DOWNLOAD_FAILED' };
+      }
+      if (bytes > maxBytes) return { ok: false, code: 'M1_FILE_TOO_LARGE', bytes };
+
+      mkdirSync(sourceDir, { recursive: true });
+      const sourcePath = join(sourceDir, safeSourceName(file.fileName));
+      copyFileSync(savedPath, sourcePath);
+      return { ok: true, sourcePath, bytes };
+    } finally {
+      for (const path of new Set([tempPath, savedPath])) {
+        try {
+          rmSync(path, { force: true });
+        } catch {
+          // best effort
+        }
+      }
+    }
+  }
+
+  async function extractDocument({ message, file, actor }) {
+    const kind = 'extract';
+    const { run, cardMessageId } = await beginRun({ message, file, actor, kind });
+    const runId = run.runId;
+
+    try {
+      const staged = await stageDocument({ message, file, runId });
+      if (!staged.ok) {
+        await failRun({
+          runId, kind, file: { ...file, fileSize: staged.bytes ?? file.fileSize },
+          errorCode: staged.code, cardMessageId,
+        });
+        return;
+      }
+
+      const extractDir = join(m1.paths.dir, runId, 'extract');
+      const extracted = await bridge.extractDocument({ input: staged.sourcePath, outputDir: extractDir });
+      if (!extracted.ok) {
+        await failRun({
+          runId, kind, file: { ...file, fileSize: staged.bytes }, errorCode: extracted.code, cardMessageId,
+        });
+        return;
+      }
+
+      let manifest;
+      let source;
+      try {
+        manifest = JSON.parse(readFileSync(join(extractDir, 'document-manifest.json'), 'utf8'));
+        source = JSON.parse(readFileSync(join(extractDir, 'source.json'), 'utf8'));
+      } catch {
+        await failRun({
+          runId, kind, file: { ...file, fileSize: staged.bytes }, errorCode: 'M1_OUTPUT_INVALID', cardMessageId,
+        });
+        return;
+      }
+
+      const summary = {
+        sha256: manifest?.file_sha256 ?? manifest?.fingerprint?.sha256 ?? '',
+        extractorVersion: manifest?.extractor_version ?? '',
+        sections: Array.isArray(source?.sections) ? source.sections.length : 0,
+        blocks: Array.isArray(manifest?.blocks) ? manifest.blocks.length : 0,
+        sourceId: source?.source_id ?? '',
+        modelAccess: source?.model_access === true,
+      };
+
+      store.update(runId, (record) => {
+        record.status = 'extracted';
+        record.file = { fileName: file.fileName, bytes: staged.bytes };
+        record.summary = summary;
+      });
+      await refreshCard(cardMessageId, buildExtractCard({
+        status: 'extracted',
+        file: { fileName: file.fileName, bytes: staged.bytes },
+        summary,
+        runId,
+      }));
+      logLine('info', `m1 run ${runId} extracted (${summary.sections} sections)`);
+    } catch (error) {
+      // Anything unexpected still leaves a fixed code behind instead of a run
+      // that looks like it is extracting forever.
+      logLine('error', `m1 extraction failed: ${error?.message ?? FALLBACK_ERROR[kind]}`);
+      await failRun({ runId, kind, file, errorCode: FALLBACK_ERROR[kind], cardMessageId });
+    }
+  }
+
+  async function analyzeDocument({ message, file, actor }) {
+    const kind = 'analyze';
+    const { run, cardMessageId } = await beginRun({ message, file, actor, kind });
+    const runId = run.runId;
+
+    try {
+      const staged = await stageDocument({ message, file, runId });
+      if (!staged.ok) {
+        await failRun({
+          runId, kind, file: { ...file, fileSize: staged.bytes ?? file.fileSize },
+          errorCode: staged.code, cardMessageId,
+        });
+        return;
+      }
+
+      const analyzeDir = join(m1.paths.dir, runId, 'analyze');
+      const analyzed = await bridge.analyzeDocument({
+        input: staged.sourcePath,
+        outputDir: analyzeDir,
+        allowModel: true,
+      });
+      if (!analyzed.ok) {
+        await failRun({
+          runId, kind, file: { ...file, fileSize: staged.bytes }, errorCode: analyzed.code, cardMessageId,
+        });
+        return;
+      }
+
+      let runJson;
+      let analysis;
+      try {
+        runJson = JSON.parse(readFileSync(join(analyzeDir, 'run.json'), 'utf8'));
+        analysis = JSON.parse(readFileSync(join(analyzeDir, 'analysis.json'), 'utf8'));
+      } catch {
+        await failRun({
+          runId, kind, file: { ...file, fileSize: staged.bytes }, errorCode: 'M1_OUTPUT_INVALID', cardMessageId,
+        });
+        return;
+      }
+
+      if (runJson?.status === 'BLOCKED') {
+        const code = safeCode(runJson.category) || FALLBACK_ERROR[kind];
+        await failRun({
+          runId, kind, file: { ...file, fileSize: staged.bytes }, errorCode: code, cardMessageId,
+        });
+        return;
+      }
+      if (typeof analysis?.analysis_id !== 'string' || !Array.isArray(analysis.cases)) {
+        await failRun({
+          runId, kind, file: { ...file, fileSize: staged.bytes }, errorCode: 'M1_OUTPUT_INVALID', cardMessageId,
+        });
+        return;
+      }
+
+      store.writeArtifact(runId, 'analysis', analysis);
+      const counts = runJson?.counts ?? {
+        requirements: Array.isArray(analysis.requirements) ? analysis.requirements.length : 0,
+        risks: Array.isArray(analysis.risks) ? analysis.risks.length : 0,
+        testpoints: Array.isArray(analysis.testpoints) ? analysis.testpoints.length : 0,
+        cases: analysis.cases.length,
+        questions: Array.isArray(analysis.questions) ? analysis.questions.length : 0,
+        gaps: Array.isArray(analysis.gaps) ? analysis.gaps.length : 0,
+      };
+
+      const updated = store.update(runId, (record) => {
+        record.status = 'drafted';
+        record.analysisId = analysis.analysis_id;
+        record.counts = counts;
+        record.file = { fileName: file.fileName, bytes: staged.bytes };
+      });
+      await refreshCard(cardMessageId, buildAnalysisCard({
+        status: 'drafted',
+        file: { fileName: file.fileName, bytes: staged.bytes },
+        summary: { counts },
+        runId,
+        revision: updated.revision,
+      }));
+      logLine('info', `m1 run ${runId} drafted (${counts.cases} cases)`);
+    } catch (error) {
+      logLine('error', `m1 analysis failed: ${error?.message ?? FALLBACK_ERROR[kind]}`);
+      await failRun({ runId, kind, file, errorCode: FALLBACK_ERROR[kind], cardMessageId });
+    }
+  }
+
+
+  function parseAction(event) {
+    if (event?.type !== 'card.action.trigger') return null;
+    const chatId = typeof event.chat_id === 'string' ? event.chat_id : '';
+    const messageId = typeof event.message_id === 'string' ? event.message_id : '';
+    const actorId = typeof event.operator_id === 'string' ? event.operator_id : '';
+    if (chatId === '' || messageId === '' || actorId === '') return null;
+    let value = event.action_value;
+    if (typeof value === 'string') {
+      try {
+        value = JSON.parse(value);
+      } catch {
+        return null;
+      }
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    if (Object.keys(value).some((key) => !VALUE_KEYS.includes(key))) return null;
+    if (value.workflow !== 'm1') return null;
+    if (!ACTIONS.has(value.action)) return null;
+    if (typeof value.runId !== 'string' || !RUN_ID.test(value.runId)) return null;
+    if (!Number.isSafeInteger(value.revision) || value.revision < 0) return null;
+    if (!Number.isSafeInteger(value.page) || value.page < 0 || value.page > 10_000) return null;
+    const caseId = value.caseId;
+    if (caseId !== undefined && (typeof caseId !== 'string' || !CASE_ID.test(caseId))) return null;
+    if (CASE_ACTIONS.has(value.action) && caseId === undefined) return null;
+    return {
+      chatId,
+      messageId,
+      actorId,
+      action: value.action,
+      runId: value.runId,
+      revision: value.revision,
+      page: value.page,
+      caseId,
+    };
+  }
+
+  function analysisOf(runId) {
+    try {
+      return store.readArtifact(runId, 'analysis');
+    } catch (error) {
+      logLine('error', `m1 analysis unreadable: ${error?.message ?? 'M1_STORE'}`);
+      return undefined;
+    }
+  }
+
+  async function repaint(run, value) {
+    const analysis = analysisOf(run.runId);
+    if (analysis === undefined) return;
+    const card = value.action === 'detail'
+      ? buildCaseDetailCard({
+        analysis, runId: run.runId, revision: run.revision, caseId: value.caseId, page: value.page,
+      })
+      : buildCaseListCard({ analysis, runId: run.runId, revision: run.revision, page: value.page });
+    if (card !== null) await refreshCard(run.cardMessageId, card);
+  }
+
+  async function noticeFor(run, text) {
+    await notify(run.messageId, text);
+  }
+
+  async function applyReview({ runId, caseId, decision, comment, actor }) {
+    const run = store.get(runId);
+    if (!run) return;
+    const analysis = analysisOf(runId);
+    if (analysis === undefined) return;
+    const current = Array.isArray(analysis.cases)
+      ? analysis.cases.find((item) => item.case_id === caseId)
+      : undefined;
+    if (current === undefined) return;
+    if (current.review_status === 'REJECTED' && decision !== 'rejected') {
+      const card = buildCaseDetailCard({
+        analysis, runId, revision: run.revision, caseId, errorCode: 'M1_CASE_TERMINAL',
+      });
+      if (card !== null) await refreshCard(run.cardMessageId, card);
+      return;
+    }
+
+    const inputPath = store.writeArtifact(runId, 'analysis', analysis);
+    const outputPath = join(m1.paths.dir, runId, 'analysis.review.json');
+    const reviewed = await bridge.reviewM1({
+      input: inputPath, output: outputPath, reviewer: actor, decision, comment, caseIds: [caseId],
+    });
+    if (!reviewed.ok) {
+      const card = buildCaseDetailCard({
+        analysis, runId, revision: run.revision, caseId, errorCode: reviewed.code,
+      });
+      if (card !== null) await refreshCard(run.cardMessageId, card);
+      return;
+    }
+
+    let updated;
+    try {
+      updated = JSON.parse(readFileSync(outputPath, 'utf8'));
+    } catch {
+      const card = buildCaseDetailCard({
+        analysis, runId, revision: run.revision, caseId, errorCode: 'M1_OUTPUT_INVALID',
+      });
+      if (card !== null) await refreshCard(run.cardMessageId, card);
+      return;
+    }
+    try {
+      rmSync(outputPath, { force: true });
+    } catch {
+      // best effort
+    }
+
+    store.writeArtifact(runId, 'analysis', updated);
+    const latest = store.update(runId, (record) => {
+      record.status = record.status === 'result_recorded' ? 'result_recorded' : 'reviewing';
+      record.counts = { ...(record.counts ?? {}), cases: Array.isArray(updated.cases) ? updated.cases.length : 0 };
+    });
+    const card = buildCaseDetailCard({ analysis: updated, runId, revision: latest.revision, caseId });
+    if (card !== null) await refreshCard(latest.cardMessageId, card);
+    logLine('info', `m1 run ${runId} case ${caseId} ${decision}`);
+  }
+
+  async function askDecisionComment(run, value) {
+    const analysis = analysisOf(run.runId);
+    if (analysis === undefined) return;
+    const card = buildCommentPromptCard({
+      analysis,
+      runId: run.runId,
+      revision: run.revision,
+      caseId: value.caseId,
+      decision: DECISIONS[value.action],
+      page: value.page,
+    });
+    if (card === null) return;
+    await refreshCard(run.cardMessageId, card);
+    decisionPrompts.set(run.cardMessageId, {
+      runId: run.runId,
+      caseId: value.caseId,
+      decision: DECISIONS[value.action],
+      actor: value.actorId,
+      expiresAt: clock() + PROMPT_TTL_MS,
+    });
+  }
+
+  async function askResult(run, value) {
+    const analysis = analysisOf(run.runId);
+    if (analysis === undefined) return;
+    const card = buildResultPromptCard({
+      analysis, runId: run.runId, revision: run.revision, caseId: value.caseId, page: value.page,
+    });
+    if (card === null) return;
+    await refreshCard(run.cardMessageId, card);
+    resultPrompts.set(run.cardMessageId, {
+      runId: run.runId,
+      caseId: value.caseId,
+      actor: value.actorId,
+      expiresAt: clock() + PROMPT_TTL_MS,
+    });
+  }
+
+  async function applyResult({ runId, caseId, text, actor, replyId }) {
+    const run = store.get(runId);
+    if (!run) return false;
+    const analysis = analysisOf(runId);
+    if (analysis === undefined) return false;
+    const item = Array.isArray(analysis.cases)
+      ? analysis.cases.find((candidate) => candidate.case_id === caseId)
+      : undefined;
+    if (item === undefined) return false;
+    const assertions = Array.isArray(item.expectation?.assertions) ? item.expectation.assertions : [];
+
+    const parsed = parseResultReply({ text, assertions });
+    if (!parsed.ok) {
+      await notify(replyId, parsed.code);
+      return false;
+    }
+    if (parsed.decision !== 'BLOCKED' && item.review_status !== 'APPROVED') {
+      await notify(replyId, NOTICES.resultNeedsApproved);
+      return false;
+    }
+    const digest = analysis?.provenance?.output_digest;
+    if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) {
+      await notify(replyId, 'M1_OUTPUT_INVALID');
+      return false;
+    }
+
+    const payload = {
+      case_id: caseId,
+      run_id: runId,
+      source_result_digest: digest,
+      decision: parsed.decision,
+      reviewer: actor,
+      comment: parsed.comment,
+      observations: parsed.observations,
+      evidence_ids: parsed.evidenceIds,
+      created_at: new Date(clock()).toISOString(),
+    };
+    const analysisPath = store.writeArtifact(runId, 'analysis', analysis);
+    const payloadPath = store.writeArtifact(runId, 'result-input', payload);
+    const outputPath = join(m1.paths.dir, runId, 'analysis.result.json');
+    const recorded = await bridge.recordResult({
+      analysis: analysisPath, result: payloadPath, output: outputPath,
+    });
+    if (!recorded.ok) {
+      await notify(replyId, recorded.code);
+      return false;
+    }
+    let updated;
+    try {
+      updated = JSON.parse(readFileSync(outputPath, 'utf8'));
+    } catch {
+      await notify(replyId, 'M1_OUTPUT_INVALID');
+      return false;
+    }
+    try {
+      rmSync(outputPath, { force: true });
+    } catch {
+      // best effort
+    }
+
+    store.writeArtifact(runId, 'analysis', updated);
+    const latest = store.update(runId, (record) => {
+      record.status = 'result_recorded';
+      record.lastResult = { caseId, decision: parsed.decision, at: payload.created_at };
+    });
+    const card = buildCaseDetailCard({ analysis: updated, runId, revision: latest.revision, caseId });
+    if (card !== null) await refreshCard(latest.cardMessageId, card);
+    await notify(replyId, `结果已登记：${parsed.decision}`);
+    return true;
+  }
+
+  async function handlePromptReply(message, actor) {
+    let parent = '';
+    if (typeof message?.parent_id === 'string' && message.parent_id !== '') parent = message.parent_id;
+    else if (typeof message?.root_id === 'string') parent = message.root_id;
+    if (parent === '') return false;
+
+    const decision = decisionPrompts.get(parent);
+    if (decision !== undefined) {
+      if (decision.actor !== actor) return false;
+      if (clock() > decision.expiresAt) {
+        decisionPrompts.delete(parent);
+        await notify(message.message_id, NOTICES.promptExpired);
+        return true;
+      }
+      const text = extractPlainText(message).trim();
+      if (text === '' || text.length > 500) {
+        await notify(message.message_id, NOTICES.invalidComment);
+        return true;
+      }
+      decisionPrompts.delete(parent);
+      await applyReview({
+        runId: decision.runId, caseId: decision.caseId, decision: decision.decision, comment: text, actor,
+      });
+      return true;
+    }
+
+    const result = resultPrompts.get(parent);
+    if (result !== undefined) {
+      if (result.actor !== actor) return false;
+      if (clock() > result.expiresAt) {
+        resultPrompts.delete(parent);
+        await notify(message.message_id, NOTICES.promptExpired);
+        return true;
+      }
+      const recorded = await applyResult({
+        runId: result.runId,
+        caseId: result.caseId,
+        text: extractPlainText(message).trim(),
+        actor,
+        replyId: message.message_id,
+      });
+      if (recorded) resultPrompts.delete(parent);
+      return true;
+    }
+    return false;
+  }
+
+  async function handleMessage(message) {
+    if (!enabled) return false;
+    if (message?.sender?.sender_type === 'app') return false;
+    const actor = message?.sender?.id ?? message?.sender?.open_id ?? '';
+    if (typeof actor !== 'string' || actor === '') return false;
+
+    if (await handlePromptReply(message, actor)) return true;
+
+    const command = m1CommandOf(message, { keyword: config?.triggerKeyword });
+    if (command !== null) {
+      if (!allowed.has(actor)) {
+        await notify(message.message_id, NOTICES.forbidden);
+        return true;
+      }
+      const mode = command === 'analyze' && modelAllowed ? 'analyze' : 'extract';
+      if (command === 'analyze' && !modelAllowed) {
+        await notify(message.message_id, NOTICES.modelNotAllowed);
+      }
+      pending.set(actor, { expiresAt: clock() + PENDING_TTL_MS, mode });
+      await notify(message.message_id, NOTICES.filePrompt);
+      return true;
+    }
+
+    const file = extractFileAttachment(message);
+    if (file === null) return false;
+    if (!allowed.has(actor)) return false;
+
+    const entry = pending.get(actor);
+    if (entry === undefined) return false;
+    if (clock() > entry.expiresAt) {
+      pending.delete(actor);
+      return false;
+    }
+    pending.delete(actor);
+
+    if (!allowedDocument(file.fileName)) {
+      pending.set(actor, { expiresAt: clock() + PENDING_TTL_MS, mode: entry.mode });
+      await notify(message.message_id, NOTICES.badType);
+      return true;
+    }
+    if (file.fileSize > maxBytes) {
+      pending.set(actor, { expiresAt: clock() + PENDING_TTL_MS, mode: entry.mode });
+      await notify(message.message_id, NOTICES.tooLarge);
+      return true;
+    }
+
+    const owner = entry.mode === 'analyze' ? 'm1-analyze' : 'm1-extract';
+    const work = entry.mode === 'analyze'
+      ? () => analyzeDocument({ message, file, actor })
+      : () => extractDocument({ message, file, actor });
+    const started = slot.tryStart(owner, work);
+    if (!started.accepted) {
+      await notify(message.message_id, NOTICES.busy);
+      return true;
+    }
+    track(() => started.done);
+    return true;
+  }
+
+  return {
+    handleMessage,
+    enqueue(event) {
+      if (!enabled) return false;
+      const value = parseAction(event);
+      if (value === null) return false;
+      const run = store.get(value.runId);
+      if (!run) return true;
+      if (run.chatId !== value.chatId) return true;
+      if (run.cardMessageId !== value.messageId) return true;
+
+      if (value.revision !== run.revision) {
+        track(() => repaint(run, value));
+        return true;
+      }
+      if (NAV_ACTIONS.has(value.action)) {
+        track(() => repaint(run, value));
+        return true;
+      }
+      if (DECISION_ACTIONS.has(value.action)) {
+        if (!reviewers.has(value.actorId)) {
+          track(() => noticeFor(run, NOTICES.reviewerOnly));
+          return true;
+        }
+        if (!REVIEWABLE.has(run.status)) {
+          track(() => noticeFor(run, NOTICES.notReviewable));
+          return true;
+        }
+        if (value.action === 'approve') {
+          const started = slot.tryStart('m1-review', () => applyReview({
+            runId: run.runId,
+            caseId: value.caseId,
+            decision: 'approved',
+            comment: '通过',
+            actor: value.actorId,
+          }));
+          if (!started.accepted) {
+            track(() => noticeFor(run, NOTICES.busy));
+            return true;
+          }
+          track(() => started.done);
+          return true;
+        }
+        track(() => askDecisionComment(run, value));
+        return true;
+      }
+      if (value.action === 'result') {
+        if (!reviewers.has(value.actorId) && run.initiator !== value.actorId) {
+          track(() => noticeFor(run, NOTICES.reviewerOnly));
+          return true;
+        }
+        track(() => askResult(run, value));
+        return true;
+      }
+      return false;
+    },
+    // A crash can leave a run in `extracting`/`analyzing` forever. The first pass after a
+    // start marks it failed with a fixed code and refreshes its card; a second
+    // pass sees the new status and does nothing.
+    async flush() {
+      if (!enabled) return;
+      for (const run of store.list()) {
+        if (run.status !== 'extracting' && run.status !== 'analyzing') continue;
+        const kind = run.kind === 'analyze' || run.status === 'analyzing' ? 'analyze' : 'extract';
+        try {
+          store.update(run.runId, (record) => {
+            record.status = FAILED_STATUS[kind];
+            record.error = 'M1_INTERRUPTED';
+          });
+        } catch (error) {
+          logLine('error', `m1 recovery failed: ${error?.message ?? 'M1_STORE'}`);
+          continue;
+        }
+        const card = kind === 'analyze'
+          ? buildAnalysisCard({
+            status: 'analysis_failed',
+            file: run.file ?? {},
+            errorCode: 'M1_INTERRUPTED',
+            runId: run.runId,
+          })
+          : buildExtractCard({
+            status: 'extract_failed',
+            file: run.file ?? {},
+            errorCode: 'M1_INTERRUPTED',
+            runId: run.runId,
+          });
+        await refreshCard(run.cardMessageId, card);
+      }
+    },
+    async whenIdle() {
+      while (tasks.size > 0) {
+        await Promise.allSettled([...tasks]);
+      }
+    },
+  };
+}

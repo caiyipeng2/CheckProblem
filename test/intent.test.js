@@ -93,3 +93,9 @@ test('unaddressed chatter, fault words and unsupported links do nothing', () => 
   assert.equal(classifyIntent(textMessage('又崩溃了'), OPTIONS).kind, 'none');
   assert.equal(classifyIntent(textMessage('蔡龙 看看 https://example.com/docx/ABC'), OPTIONS).kind, 'ask');
 });
+
+test('a spreadsheet link is recognized as a document link', () => {
+  const [link] = extractDocLinks('https://hellowd.feishu.cn/sheets/PKLnsHeRShnUlNtgEGwcyw2Mn6d', ['hellowd.feishu.cn']);
+  assert.equal(link.kind, 'sheets');
+  assert.equal(link.token, 'PKLnsHeRShnUlNtgEGwcyw2Mn6d');
+});

@@ -262,3 +262,17 @@ test('describeMedia calls the M1 media command with the configured provider', as
     '--allow-model',
   ]);
 });
+
+test('describeMedia prefers the media provider configuration when present', async () => {
+  const out = outputFile('media');
+  const calls = [];
+  const bridge = createM1Bridge({
+    python: { ...PYTHON, mediaProviderConfig: 'C:/secret/media-provider.json' },
+    runImpl: async (cmd, args, options) => { calls.push({ cmd, args, options }); return { code: 0, stdout: '', stderr: '' }; },
+    readFile: () => '{"summary":"s","scenes":[{"frame":1,"description":"x"}]}',
+  });
+
+  await bridge.describeMedia({ frames: 'C:/frames', output: out });
+
+  assert.equal(argsOf(calls[0])[argsOf(calls[0]).indexOf('--provider-config') + 1], 'C:/secret/media-provider.json');
+});

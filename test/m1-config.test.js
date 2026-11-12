@@ -239,3 +239,9 @@ test('loadConfig attaches default fault keywords and lets them be overridden', (
   }));
   assert.deepEqual(loadConfig(file).fault.keywords, ['卡死']);
 });
+
+test('an empty document folder token means my_library', () => {
+  const raw = base();
+  raw.doc = { enabled: true, folderToken: '' };
+  assert.equal(normalizeM1(raw, options()).doc.folderToken, '');
+});

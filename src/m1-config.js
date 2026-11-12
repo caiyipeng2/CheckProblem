@@ -28,6 +28,12 @@ function requiredString(value, where) {
   return value.trim();
 }
 
+function optionalText(value, where) {
+  if (value === undefined) return '';
+  if (typeof value !== 'string') fail(where, 'must be a string');
+  return value.trim();
+}
+
 function optionalString(value, where) {
   return value === undefined ? undefined : requiredString(value, where);
 }
@@ -68,6 +74,9 @@ function normalizePython(raw, { enabled, exists }) {
   const providerConfig = raw.providerConfig === undefined
     ? ''
     : absolutePath(raw.providerConfig, 'python.providerConfig');
+  const mediaProviderConfig = raw.mediaProviderConfig === undefined
+    ? ''
+    : absolutePath(raw.mediaProviderConfig, 'python.mediaProviderConfig');
   if (enabled) {
     if (packageRoot === '') fail('python.packageRoot', 'is required when m1 is enabled');
     if (!exists(packageRoot)) fail('python.packageRoot', 'does not exist');
@@ -77,6 +86,7 @@ function normalizePython(raw, { enabled, exists }) {
     executable,
     packageRoot,
     providerConfig,
+    mediaProviderConfig,
     timeoutMs: secondsToMs(raw.timeoutSec, 'python.timeoutSec', 300_000),
     extractTimeoutMs: secondsToMs(raw.extractTimeoutSec, 'python.extractTimeoutSec', 120_000),
   };
@@ -179,7 +189,7 @@ function normalizeDoc(raw) {
   if (!isPlainObject(raw)) fail('doc', 'must be an object');
   return {
     enabled: bool(raw.enabled, 'doc.enabled', true),
-    folderToken: raw.folderToken === undefined ? '' : requiredString(raw.folderToken, 'doc.folderToken'),
+    folderToken: optionalText(raw.folderToken, 'doc.folderToken'),
     ledgerTitle: raw.ledgerTitle === undefined ? 'M1 分析台账' : requiredString(raw.ledgerTitle, 'doc.ledgerTitle'),
   };
 }

@@ -608,3 +608,50 @@ test('downloadDriveFile saves an attachment and reports its path', async () => {
   assert.equal(flag(args, '--output'), 'C:/tmp/a.xlsx');
   assert.equal(args.includes('--overwrite'), true);
 });
+
+test('downloadDriveFile falls back to preview when direct download is denied', async () => {
+  const calls = [];
+  const run = async (cmd, args) => {
+    calls.push(args);
+    if (args.includes('+download')) {
+      return { code: 0, stdout: JSON.stringify({ ok: false, error: { type: 'authorization', message: 'denied' } }), stderr: '' };
+    }
+    return envelope({ saved_path: 'C:/tmp/a.xlsx', size_bytes: 7 });
+  };
+
+  const res = await createLark({ run }).downloadDriveFile({
+    token: 'file_1',
+    outputPath: 'C:/tmp/a.xlsx',
+  });
+
+  assert.deepEqual(res, { path: 'C:/tmp/a.xlsx', size: 7 });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].includes('+preview'), true);
+  assert.equal(flag(calls[1], '--type'), 'source_file');
+});
+
+test('getWorkbookInfo lists sub-sheets and the revision', async () => {
+  const { calls, run } = capture(() => envelope({
+    title: '伐木狗策划工作分配',
+    revision: 173,
+    sheets: [{ sheet_id: 'ea3469', sheet_name: 'Sheet1', row_count: 199, column_count: 20, is_hidden: false }],
+  }));
+
+  const info = await createLark({ run }).getWorkbookInfo({ token: 'sht_1' });
+
+  assert.deepEqual(info, {
+    title: '伐木狗策划工作分配',
+    revision: 173,
+    sheets: [{ sheetId: 'ea3469', sheetName: 'Sheet1', rowCount: 199, columnCount: 20, hidden: false }],
+  });
+  assert.deepEqual(calls[0].args.slice(0, 3), ['sheets', '+workbook-info', '--spreadsheet-token']);
+});
+
+test('readSheetCells keeps rich text mentions for index sheets', async () => {
+  const { calls, run } = capture(() => envelope({ ranges: [{ cells: [[{ value: 'x', rich_text: [{ type: 'mention', mention_token: 'doc_1', mention_type: 22 }] }]] }] }));
+
+  const cells = await createLark({ run }).readSheetCells({ token: 'sht_1', sheetId: 'sheet_a' });
+
+  assert.equal(cells[0][0].rich_text[0].mention_token, 'doc_1');
+  assert.equal(calls[0].args.includes('--include'), false);
+});

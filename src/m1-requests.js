@@ -12,6 +12,7 @@
 import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   buildAnalysisCard,
@@ -47,6 +48,7 @@ import { buildCaseName, caseExists, caseMarker, planCaseBatch } from './m1-tapd-
 import { extractPlainText, hasTrigger } from './trigger.js';
 
 const PENDING_TTL_MS = 5 * 60 * 1000;
+const ASSET_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'm1-asset-extract.py');
 
 const NOTICES = {
   filePrompt: '请在本群发送 DOCX / Markdown / TXT 文件（5 分钟内有效）。',
@@ -1251,7 +1253,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
           extracted.push({ name, content: text.slice(0, limitChars) });
         } else if (kind === 'xlsx' || kind === 'pdf') {
           const output = join(assetsDir, `${item.token}.json`);
-          const script = join(config?.root ?? '.', 'scripts', 'm1-asset-extract.py');
+          const script = ASSET_SCRIPT;
           const parsed = await bridge.extractAsset({ script, file: target, kind, output });
           if (!parsed.ok || parsed.json?.ok !== true) {
             unresolved.push(`附件 ${name}：${parsed.code ?? parsed.json?.code ?? '解析失败'}`);
@@ -1441,7 +1443,148 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     return composeDocument({ primary, supplement, maxBytes });
   }
 
+  function collectDocMentions(cells) {
+    const found = new Map();
+    for (const row of Array.isArray(cells) ? cells : []) {
+      for (const cell of Array.isArray(row) ? row : []) {
+        for (const segment of Array.isArray(cell?.rich_text) ? cell.rich_text : []) {
+          if (segment?.type !== 'mention' || segment.mention_type !== 22) continue;
+          if (typeof segment.mention_token !== 'string' || !/^[A-Za-z0-9]{10,}$/.test(segment.mention_token)) continue;
+          if (!found.has(segment.mention_token)) {
+            found.set(segment.mention_token, String(segment.text ?? '').trim() || segment.mention_token);
+          }
+        }
+      }
+    }
+    return found;
+  }
+
+  async function analyzeSheetLink({ message, link, actor }) {
+    const kind = 'analyze';
+    let info;
+    try {
+      info = await lark.getWorkbookInfo({ token: link.token });
+    } catch (error) {
+      logLine('warn', `m1 sheet fetch failed: ${error?.message ?? 'M1_SHEET_FETCH_FAILED'}`);
+      await notify(message.message_id, 'M1_SHEET_FETCH_FAILED');
+      return;
+    }
+
+    const limits = m1?.ingest ?? {};
+    const sheets = (Array.isArray(info?.sheets) ? info.sheets : [])
+      .filter((sheet) => sheet.hidden !== true && sheet.sheetId !== '')
+      .slice(0, 10);
+    const title = String(info?.title ?? '').trim() || `飞书表格 ${link.token.slice(-8)}`;
+
+    const received = [];
+    const mentions = new Map();
+    for (const sheet of sheets) {
+      try {
+        const cells = await lark.readSheetCells({ token: link.token, sheetId: sheet.sheetId });
+        received.push({ sheet, cells });
+        for (const [token, text] of collectDocMentions(cells)) {
+          if (!mentions.has(token)) mentions.set(token, text);
+        }
+      } catch (error) {
+        logLine('warn', `m1 sheet read failed: ${error?.message ?? 'M1_SHEET_READ_FAILED'}`);
+        received.push({ sheet, cells: null });
+      }
+    }
+
+    // A schedule sheet usually indexes requirement docs in its cells. When doc
+    // mentions exist, follow them; the schedule table itself is not the spec.
+    if (mentions.size > 0) {
+      const docs = [...mentions.entries()].slice(0, limits.maxIndexDocs ?? 5);
+      await notify(message.message_id, `识别到 ${docs.length} 个需求文档，开始逐个分析：${docs.map(([, text]) => text).join('、')}`);
+      for (const [token] of docs) {
+        await analyzeLink({
+          message,
+          link: { url: token, token, kind: 'docx', host: link.host },
+          actor,
+        });
+      }
+      return;
+    }
+
+    const revisionId = Number.isInteger(info?.revision) ? info.revision : 0;
+    const key = `sheets:${link.token}:${revisionId}`;
+    const existing = findReusableRun(key);
+    if (existing !== undefined) {
+      const url = existing.doc?.url ?? existing.ledger?.url ?? '';
+      await notify(message.message_id, url !== ''
+        ? `该文档已分析过：${url}`
+        : `该文档已分析过（分析编号 ${existing.analysisId ?? existing.runId}）。`);
+      return;
+    }
+
+    const parts = [`# ${title}`, ''];
+    let readable = false;
+    for (const { sheet, cells } of received) {
+      parts.push(`## ${sheet.sheetName || sheet.sheetId}`, '');
+      if (cells === null) {
+        parts.push('（读取失败）', '');
+        continue;
+      }
+      const table = sheetToMarkdown(cells, {
+        maxRows: limits.maxSheetRows ?? 200,
+        maxCols: limits.maxSheetCols ?? 30,
+      });
+      if (table.trim() !== '') {
+        parts.push(table, '');
+        readable = true;
+      } else {
+        parts.push('（空表）', '');
+      }
+    }
+    if (!readable) {
+      await notify(message.message_id, 'M1_DOC_EMPTY');
+      return;
+    }
+
+    const primary = parts.join('\n');
+    const bytes = Buffer.byteLength(primary, 'utf8');
+    if (bytes > maxBytes) {
+      await notify(message.message_id, 'M1_DOC_TOO_LARGE');
+      return;
+    }
+
+    const file = { fileName: title, fileSize: bytes };
+    const { run, cardMessageId } = await beginRun({ message, file, actor, kind });
+    const runId = run.runId;
+
+    try {
+      store.update(runId, (record) => {
+        record.source = {
+          kind: 'sheet',
+          key,
+          docToken: link.token,
+          revisionId,
+          host: link.host,
+          fileName: title,
+        };
+      });
+      const sourceDir = join(m1.paths.dir, runId, 'source');
+      mkdirSync(sourceDir, { recursive: true });
+      writeFileSync(join(sourceDir, 'raw.md'), primary);
+      const sourcePath = join(sourceDir, 'document.md');
+      writeFileSync(sourcePath, primary);
+
+      if (!modelAllowed) {
+        await executeExtract({ runId, cardMessageId, file, bytes, sourcePath });
+        return;
+      }
+      await executeAnalyze({ runId, cardMessageId, file, bytes, sourcePath });
+    } catch (error) {
+      logLine('error', `m1 sheet analysis failed: ${error?.message ?? FALLBACK_ERROR[kind]}`);
+      await failRun({ runId, kind, file, errorCode: FALLBACK_ERROR[kind], cardMessageId });
+    }
+  }
+
   async function analyzeLink({ message, link, actor }) {
+    if (link.kind === 'sheets') {
+      await analyzeSheetLink({ message, link, actor });
+      return;
+    }
     const kind = 'analyze';
     let fetched;
     try {

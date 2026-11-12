@@ -6,7 +6,7 @@ import { allowedDocument, extractFileAttachment } from './m1-input.js';
 import { extractImageKeys, extractPlainText, hasTrigger } from './trigger.js';
 
 const URL_PATTERN = /https?:\/\/[^\s<>"'）)】\]]+/gi;
-const DOC_PATH = /^\/(docx|wiki)\/([A-Za-z0-9]{10,})/;
+const DOC_PATH = /^\/(docx|wiki|sheets)\/([A-Za-z0-9]{10,})/;
 const EXPLICIT_FAULT = /故障排查|故障排除/;
 
 export function extractDocLinks(text, documentHosts) {

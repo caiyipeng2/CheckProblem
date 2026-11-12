@@ -140,7 +140,7 @@ export function createM1Bridge({ python, log, runImpl = run, readFile = readFile
       return withOutput('describe-media', [
         '--frames', required(frames, 'frames'),
         '--output', out,
-        '--provider-config', required(python.providerConfig, 'providerConfig'),
+        '--provider-config', required(python.mediaProviderConfig || python.providerConfig, 'providerConfig'),
         '--allow-model',
       ], out, python.timeoutMs);
     },

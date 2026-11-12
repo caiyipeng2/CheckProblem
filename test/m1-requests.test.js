@@ -132,8 +132,16 @@ function makeHarness(t, {
       larkCalls.push({ op: 'board', token });
       return [{ text: '开始' }, { text: '结束' }];
     },
+    async getWorkbookInfo({ token }) {
+      larkCalls.push({ op: 'workbook', token });
+      return { title: '伐木狗策划工作分配', revision: 173, sheets: [{ sheetId: 'ea3469', sheetName: 'Sheet1', rowCount: 199, columnCount: 20, hidden: false }] };
+    },
     async readSheet({ token, sheetId }) {
       larkCalls.push({ op: 'sheet', token, sheetId });
+      return [[{ value: '名称' }, { value: '目标' }], [{ value: '金币' }, { value: '6000' }]];
+    },
+    async readSheetCells({ token, sheetId }) {
+      larkCalls.push({ op: 'sheetCells', token, sheetId });
       return [[{ value: '名称' }, { value: '目标' }], [{ value: '金币' }, { value: '6000' }]];
     },
     async downloadDriveFile({ token, outputPath }) {
@@ -176,8 +184,9 @@ function makeHarness(t, {
       bridgeCalls.push({ op: 'analyze', input, outputDir, allowModel });
       if (analyzeResult && !analyzeResult.ok) return analyzeResult;
       mkdirSync(outputDir, { recursive: true });
+      const analysis = typeof analyzeAnalysis === 'function' ? analyzeAnalysis({ input }) : analyzeAnalysis;
       writeFileSync(join(outputDir, 'run.json'), JSON.stringify(analyzeRun));
-      writeFileSync(join(outputDir, 'analysis.json'), JSON.stringify(analyzeAnalysis));
+      writeFileSync(join(outputDir, 'analysis.json'), JSON.stringify(analysis));
       return analyzeResult ?? { ok: true };
     },
     async reviewM1({ input, output, reviewer, decision, comment, caseIds }) {
@@ -1202,7 +1211,9 @@ test('link attachments are downloaded and extracted into the supplement', async 
   assert.match(doc, /金币/);
   assert.match(doc, /PDF 正文/);
   assert.match(doc, /附件正文/);
-  assert.equal(h.bridgeCalls.filter((call) => call.op === 'asset').length, 2);
+  const assetCalls = h.bridgeCalls.filter((call) => call.op === 'asset');
+  assert.equal(assetCalls.length, 2);
+  assert.equal(assetCalls[0].script.endsWith(join('scripts', 'm1-asset-extract.py')), true);
 });
 
 test('an attachment download failure is listed as unread, not fatal', async (t) => {
@@ -1276,4 +1287,88 @@ test('a frame extraction failure leaves the video in the unread list', async (t)
   const doc = readFileSync(join(h.dir, 'state', 'm1', run.runId, 'source', 'document.md'), 'utf8');
   assert.match(doc, /视频 演示\.mp4：抽帧失败/);
   assert.equal(h.bridgeCalls.some((call) => call.op === 'describeMedia'), false);
+});
+
+const SHEET_LINK = 'https://hellowd.feishu.cn/sheets/PKLnsHeRShnUlNtgEGwcyw2Mn6d';
+
+test('a spreadsheet link is read into markdown tables and analyzed', async (t) => {
+  const h = makeHarness(t, { m1Overrides: LINK_M1 });
+
+  assert.equal(await h.requests.handleMessage(textMessage('om_1', `蔡龙 看下 ${SHEET_LINK}`)), true);
+  await h.requests.whenIdle();
+
+  const [run] = h.store.list();
+  assert.equal(run.status, 'drafted');
+  assert.equal(run.source.key, 'sheets:PKLnsHeRShnUlNtgEGwcyw2Mn6d:173');
+  const analyze = h.bridgeCalls.find((call) => call.op === 'analyze');
+  const doc = readFileSync(analyze.input, 'utf8');
+  assert.match(doc, /伐木狗策划工作分配/);
+  assert.match(doc, /## Sheet1/);
+  assert.match(doc, /金币/);
+});
+
+test('the same spreadsheet revision is reused and a new revision reruns', async (t) => {
+  let revision = 173;
+  const h = makeHarness(t, {
+    m1Overrides: LINK_M1,
+    larkOverrides: {
+      async getWorkbookInfo() {
+        return { title: 'T', revision, sheets: [{ sheetId: 'ea3469', sheetName: 'S', hidden: false }] };
+      },
+    },
+  });
+
+  await h.requests.handleMessage(textMessage('om_1', `蔡龙 ${SHEET_LINK}`));
+  await h.requests.whenIdle();
+  await h.requests.handleMessage(textMessage('om_2', `蔡龙 ${SHEET_LINK}`));
+  await h.requests.whenIdle();
+  assert.equal(h.bridgeCalls.filter((call) => call.op === 'analyze').length, 1);
+  assert.match(ops(h.larkCalls, 'reply').at(-1).text, /已分析过/);
+
+  revision = 174;
+  await h.requests.handleMessage(textMessage('om_3', `蔡龙 ${SHEET_LINK}`));
+  await h.requests.whenIdle();
+  assert.equal(h.bridgeCalls.filter((call) => call.op === 'analyze').length, 2);
+});
+
+test('a schedule sheet is used as an index of requirement documents', async (t) => {
+  let sequence = 0;
+  const h = makeHarness(t, {
+    m1Overrides: LINK_M1,
+    analyzeAnalysis: () => ({ ...structuredClone(ANALYSIS), analysis_id: `analysis-idx-${++sequence}` }),
+    larkOverrides: {
+      async getWorkbookInfo() {
+        return {
+          title: '伐木狗策划工作分配',
+          revision: 173,
+          sheets: [{ sheetId: 'ea3469', sheetName: 'Sheet1', hidden: false }],
+        };
+      },
+      async readSheetCells() {
+        return [
+          [{ value: '模块' }, { value: '完成状态' }],
+          [{ value: '系统' }, {
+            value: '武器系统',
+            rich_text: [{ type: 'mention', mention_type: 22, mention_token: 'DOCWEAPON0001', text: '武器系统' }],
+          }],
+          [{ value: '系统' }, {
+            value: '转生',
+            rich_text: [{ type: 'mention', mention_type: 22, mention_token: 'DOCREBIRTH0001', text: '转生' }],
+          }],
+        ];
+      },
+      async fetchDocument({ doc, format = 'markdown' }) {
+        if (format === 'xml') return { documentId: doc, revisionId: 1, content: '' };
+        return { documentId: doc, revisionId: 1, content: '# 需求\n\n正文' };
+      },
+    },
+  });
+
+  await h.requests.handleMessage(textMessage('om_1', `蔡龙 ${SHEET_LINK}`));
+  await h.requests.whenIdle();
+
+  assert.equal(h.bridgeCalls.filter((call) => call.op === 'analyze').length, 2);
+  assert.equal(h.store.list().length, 2);
+  assert.match(ops(h.larkCalls, 'reply')[0].text, /识别到 2 个需求文档/);
+  assert.equal(h.store.list().every((run) => run.status === 'drafted'), true);
 });

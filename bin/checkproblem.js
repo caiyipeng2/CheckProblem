@@ -29,10 +29,7 @@ import { createTapdStories } from '../src/tapd-stories.js';
 import { createRequirementSubmitter } from '../src/requirement-submit.js';
 import { requirementTargets } from '../src/requirement-config.js';
 import { createRequirementRequests } from '../src/requirement-requests.js';
-import { openM1Store } from '../src/m1-store.js';
-import { createM1Bridge } from '../src/m1-bridge.js';
-import { createM1Requests } from '../src/m1-requests.js';
-import { createM1Doc } from '../src/m1-doc.js';
+import { createM1Runtime } from '../src/m1-wiring.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);

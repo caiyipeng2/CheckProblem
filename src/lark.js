@@ -267,19 +267,59 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
         log?.info?.(`[dry-run] downloadDriveFile ${safeToken}`);
         return { path: '', size: 0 };
       }
-      const data = await call([
-        'drive', '+download', '--file-token', safeToken, '--output', outputPath, '--overwrite',
-      ]);
-      return {
-        path: typeof data.saved_path === 'string' ? data.saved_path : outputPath,
-        size: Number.isFinite(data.size_bytes) ? data.size_bytes : 0,
-      };
+      try {
+        const data = await call([
+          'drive', '+download', '--file-token', safeToken, '--output', outputPath, '--overwrite',
+        ]);
+        return {
+          path: typeof data.saved_path === 'string' ? data.saved_path : outputPath,
+          size: Number.isFinite(data.size_bytes) ? data.size_bytes : 0,
+        };
+      } catch {
+        // Files embedded in a document often have no Drive export grant; the
+        // preview endpoint is the documented source_file fallback.
+        const preview = await call([
+          'drive', '+preview', '--file-token', safeToken, '--type', 'source_file',
+          '--output', outputPath, '--if-exists', 'overwrite',
+        ]);
+        return {
+          path: typeof preview.saved_path === 'string' ? preview.saved_path : outputPath,
+          size: Number.isFinite(preview.size_bytes) ? preview.size_bytes : 0,
+        };
+      }
     },
 
     async exportWhiteboardRaw({ token }) {
       const safeToken = requireSafeId('whiteboardToken', token);
       const data = await call(['whiteboard', '+export', '--whiteboard-token', safeToken, '--output-type', 'raw']);
       return Array.isArray(data?.nodes) ? data.nodes : [];
+    },
+
+    async readSheetCells({ token, sheetId, range = 'A1:AD200' }) {
+      const safeToken = requireSafeId('spreadsheetToken', token);
+      const safeSheet = requireSafeId('sheetId', sheetId);
+      const data = await call([
+        'sheets', '+cells-get', '--spreadsheet-token', safeToken,
+        '--sheet-id', safeSheet, '--range', range,
+      ]);
+      const cells = data?.ranges?.[0]?.cells;
+      return Array.isArray(cells) ? cells : [];
+    },
+
+    async getWorkbookInfo({ token }) {
+      const safeToken = requireSafeId('spreadsheetToken', token);
+      const data = await call(['sheets', '+workbook-info', '--spreadsheet-token', safeToken]);
+      return {
+        title: typeof data.title === 'string' ? data.title : '',
+        revision: Number.isFinite(data.revision) ? data.revision : 0,
+        sheets: (Array.isArray(data.sheets) ? data.sheets : []).map((sheet) => ({
+          sheetId: typeof sheet.sheet_id === 'string' ? sheet.sheet_id : '',
+          sheetName: typeof sheet.sheet_name === 'string' ? sheet.sheet_name : '',
+          rowCount: Number.isFinite(sheet.row_count) ? sheet.row_count : 0,
+          columnCount: Number.isFinite(sheet.column_count) ? sheet.column_count : 0,
+          hidden: sheet.is_hidden === true,
+        })),
+      };
     },
 
     async readSheet({ token, sheetId, range = 'A1:AD200' }) {

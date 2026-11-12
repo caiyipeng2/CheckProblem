@@ -50,8 +50,8 @@ export function createM1Bridge({ python, log, runImpl = run, readFile = readFile
     return { ok: true, exitCode: res.code };
   }
 
-  async function plain(command, args, timeoutMs) {
-    const result = await invoke(command, args, timeoutMs);
+  async function plain(command, args, timeoutMs, okCodes = [0]) {
+    const result = await invoke(command, args, timeoutMs, okCodes);
     return result.ok ? { ok: true } : result;
   }
 
@@ -87,7 +87,9 @@ export function createM1Bridge({ python, log, runImpl = run, readFile = readFile
         required(python.providerConfig, 'providerConfig'),
         ...(allowModel === true ? ['--allow-model'] : []),
       ];
-      return plain('analyze-document-m1', args, python.timeoutMs);
+      // Exit 2 also covers a complete analysis with coverage gaps; the caller
+      // reads analysis.json to tell that apart from a real failure.
+      return plain('analyze-document-m1', args, python.timeoutMs, [0, 2]);
     },
 
     analyzeRules({ input, output }) {

@@ -276,3 +276,11 @@ test('describeMedia prefers the media provider configuration when present', asyn
 
   assert.equal(argsOf(calls[0])[argsOf(calls[0]).indexOf('--provider-config') + 1], 'C:/secret/media-provider.json');
 });
+
+test('analyzeDocument accepts exit 2 so a blocked-with-gaps run can be read', async () => {
+  const { bridge } = harness({ result: { code: 2, stdout: '', stderr: '' } });
+
+  const result = await bridge.analyzeDocument({ input: 'doc.md', outputDir: 'out', allowModel: true });
+
+  assert.deepEqual(result, { ok: true });
+});

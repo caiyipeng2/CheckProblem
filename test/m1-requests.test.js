@@ -69,7 +69,7 @@ function fileMessage(id, fileName, { sender = 'ou_sender', fileSize = 2048 } = {
 
 function makeHarness(t, {
   bridgeResult, bridgeGate, analyzeResult, analyzeRun = ANALYSIS_RUN, analyzeAnalysis = ANALYSIS,
-  m1Overrides = {}, larkOverrides = {},
+  m1Overrides = {}, larkOverrides = {}, docClient = null,
 } = {}) {
   const dir = tmpDir(t);
   const m1 = {
@@ -186,6 +186,7 @@ function makeHarness(t, {
     bridge,
     lark,
     slot,
+    doc: docClient,
     clock: () => now,
     log: null,
   });
@@ -701,4 +702,79 @@ test('the summary action repaints the analysis card from the ledger', async (t) 
   assert.match(text, /草稿完成/);
   assert.match(text, /用例 1/);
   assert.equal(text.includes('"action":"gaps"'), true);
+});
+
+function fakeDocClient(overrides = {}) {
+  const calls = { create: [], update: [], ledger: [] };
+  const client = {
+    async createDoc({ title, content }) {
+      calls.create.push({ title, content });
+      return { status: 'ready', token: 'docx_1', url: 'https://x.feishu.cn/docx/docx_1', title };
+    },
+    async updateDoc({ token, content }) {
+      calls.update.push({ token, content });
+      return { status: 'ready' };
+    },
+    async upsertLedger({ projectId, projectName, entry }) {
+      calls.ledger.push({ projectId, projectName, entry });
+      return { token: 'docx_ledger', url: 'https://x.feishu.cn/docx/ledger', status: 'ready' };
+    },
+    ...overrides,
+  };
+  return { client, calls };
+}
+
+test('an analysis creates its retained document and links it on the card', async (t) => {
+  const doc = fakeDocClient();
+  const h = makeHarness(t, { m1Overrides: { model: { allow: true } }, docClient: doc.client });
+  await h.requests.handleMessage(textMessage('om_1', 'M1分析'));
+  await h.requests.handleMessage(fileMessage('om_2', '需求.docx'));
+  await h.requests.whenIdle();
+
+  const [run] = h.store.list();
+  assert.equal(doc.calls.create.length, 1);
+  assert.match(doc.calls.create[0].title, /M1 需求分析｜需求\.docx｜/);
+  assert.equal(run.doc.status, 'ready');
+  assert.equal(run.doc.url, 'https://x.feishu.cn/docx/docx_1');
+  assert.equal(run.ledger.token, 'docx_ledger');
+  assert.equal(doc.calls.ledger.length, 1);
+
+  const card = JSON.stringify(lastCard(h.larkCalls));
+  assert.equal(card.includes('"type":"open_url"'), true);
+  assert.equal(card.includes('https://x.feishu.cn/docx/docx_1'), true);
+});
+
+test('a review updates the retained document and the ledger entry', async (t) => {
+  const doc = fakeDocClient();
+  const h = makeHarness(t, { docClient: doc.client });
+  const run = draftedRun(h);
+  h.store.update(run.runId, (record) => {
+    record.doc = { status: 'ready', token: 'docx_1', url: 'https://x.feishu.cn/docx/docx_1', title: 'T' };
+  });
+  const current = h.store.get(run.runId);
+
+  assert.equal(h.requests.enqueue(cardEvent(current, 'approve', { caseId: 'case-1' })), true);
+  await h.requests.whenIdle();
+
+  assert.equal(doc.calls.update.length, 1);
+  assert.equal(doc.calls.update[0].token, 'docx_1');
+  assert.equal(doc.calls.ledger.length, 1);
+  assert.equal(doc.calls.ledger[0].entry.approved, 1);
+});
+
+test('a document failure never blocks the analysis', async (t) => {
+  const doc = fakeDocClient({
+    async createDoc() {
+      throw new Error('doc api down');
+    },
+  });
+  const h = makeHarness(t, { m1Overrides: { model: { allow: true } }, docClient: doc.client });
+  await h.requests.handleMessage(textMessage('om_1', 'M1分析'));
+  await h.requests.handleMessage(fileMessage('om_2', '需求.docx'));
+  await h.requests.whenIdle();
+
+  const [run] = h.store.list();
+  assert.equal(run.status, 'drafted');
+  assert.equal(run.doc.status, 'unknown');
+  assert.match(JSON.stringify(lastCard(h.larkCalls)), /草稿完成/);
 });

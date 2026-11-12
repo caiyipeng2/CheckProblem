@@ -32,6 +32,7 @@ import { createRequirementRequests } from '../src/requirement-requests.js';
 import { openM1Store } from '../src/m1-store.js';
 import { createM1Bridge } from '../src/m1-bridge.js';
 import { createM1Requests } from '../src/m1-requests.js';
+import { createM1Doc } from '../src/m1-doc.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);

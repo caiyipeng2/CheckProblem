@@ -219,6 +219,60 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
       return { messageId: data.message_id ?? '' };
     },
 
+    // M1 documents always use Markdown + stdin: the body can be long and may
+    // contain characters that do not belong in one argv.
+    async createDocument({ title, content, folderToken = '' }) {
+      if (typeof title !== 'string' || title.trim() === '') throw new LarkError('invalid document title');
+      if (typeof content !== 'string' || content === '') throw new LarkError('invalid document content');
+      if (dryRun) {
+        log?.info?.(`[dry-run] createDocument ${title.trim().slice(0, 80)}`);
+        return { documentId: '', url: '' };
+      }
+      const args = [
+        'docs', '+create', '--title', title.trim().slice(0, 200),
+        '--content', '-', '--doc-format', 'markdown',
+      ];
+      if (folderToken !== '') args.push('--parent-token', requireSafeId('folderToken', folderToken));
+      else args.push('--parent-position', 'my_library');
+      const data = await call(args, content);
+      const document = data?.document ?? {};
+      return {
+        documentId: typeof document.document_id === 'string' ? document.document_id : '',
+        url: typeof document.url === 'string' ? document.url : '',
+      };
+    },
+
+    async updateDocument({ doc, content }) {
+      const safeDoc = requireSafeId('doc', doc);
+      if (typeof content !== 'string' || content === '') throw new LarkError('invalid document content');
+      if (dryRun) {
+        log?.info?.(`[dry-run] updateDocument ${safeDoc}`);
+        return { documentId: safeDoc };
+      }
+      const data = await call([
+        'docs', '+update', '--doc', safeDoc, '--command', 'overwrite',
+        '--doc-format', 'markdown', '--content', '-',
+      ], content);
+      return {
+        documentId: typeof data?.document?.document_id === 'string' ? data.document.document_id : safeDoc,
+      };
+    },
+
+    async searchDocuments({ query, pageSize = 10 }) {
+      const text = typeof query === 'string' ? query.trim() : '';
+      if (text === '') return [];
+      const size = Math.min(Math.max(Number(pageSize) || 10, 1), 20);
+      const data = await call(['docs', '+search', '--query', text, '--page-size', String(size)]);
+      return (Array.isArray(data?.results) ? data.results : [])
+        .map((item) => ({
+          token: typeof item?.result_meta?.token === 'string' ? item.result_meta.token : '',
+          url: typeof item?.result_meta?.url === 'string' ? item.result_meta.url : '',
+          title: String(item?.title_highlighted ?? '').replace(/<\/?h>/g, ''),
+          type: typeof item?.result_meta?.doc_types === 'string' ? item.result_meta.doc_types : '',
+        }))
+        .filter((item) => item.token !== '');
+    },
+
     async reply(messageId, text) {
       const safeMessageId = requireSafeId('messageId', messageId);
       if (dryRun) {

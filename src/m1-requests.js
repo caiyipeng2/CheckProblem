@@ -28,6 +28,7 @@ import {
   m1CommandOf,
   safeSourceName,
 } from './m1-input.js';
+import { analysisDocTitle, renderAnalysisDoc } from './m1-doc.js';
 import { renderCasesCsv, renderReportMarkdown } from './m1-export.js';
 import { parseResultReply } from './m1-result-input.js';
 import { extractPlainText } from './trigger.js';
@@ -68,7 +69,7 @@ function safeCode(value) {
   return typeof value === 'string' && /^[A-Za-z0-9_]{1,80}$/.test(value) ? value : '';
 }
 
-export function createM1Requests({ config, store, bridge, lark, slot, clock = () => Date.now(), log = null } = {}) {
+export function createM1Requests({ config, store, bridge, lark, slot, doc = null, clock = () => Date.now(), log = null } = {}) {
   const m1 = config?.m1;
   const enabled = m1?.enabled === true
     && typeof store?.create === 'function'
@@ -348,18 +349,21 @@ export function createM1Requests({ config, store, bridge, lark, slot, clock = ()
         gaps: Array.isArray(analysis.gaps) ? analysis.gaps.length : 0,
       };
 
-      const updated = store.update(runId, (record) => {
+      store.update(runId, (record) => {
         record.status = 'drafted';
         record.analysisId = analysis.analysis_id;
         record.counts = counts;
         record.file = { fileName: file.fileName, bytes: staged.bytes };
       });
+      const docState = await ensureDoc(runId);
+      const latest = store.get(runId);
       await refreshCard(cardMessageId, buildAnalysisCard({
         status: 'drafted',
         file: { fileName: file.fileName, bytes: staged.bytes },
         summary: { counts },
         runId,
-        revision: updated.revision,
+        revision: latest.revision,
+        docUrl: docState?.status === 'ready' ? docState.url : '',
       }));
       logLine('info', `m1 run ${runId} drafted (${counts.cases} cases)`);
     } catch (error) {
@@ -490,8 +494,10 @@ export function createM1Requests({ config, store, bridge, lark, slot, clock = ()
       record.status = record.status === 'result_recorded' ? 'result_recorded' : 'reviewing';
       record.counts = { ...(record.counts ?? {}), cases: Array.isArray(updated.cases) ? updated.cases.length : 0 };
     });
-    const card = buildCaseDetailCard({ analysis: updated, runId, revision: latest.revision, caseId });
-    if (card !== null) await refreshCard(latest.cardMessageId, card);
+    await refreshDoc(runId);
+    const final = store.get(runId);
+    const card = buildCaseDetailCard({ analysis: updated, runId, revision: final.revision, caseId });
+    if (card !== null) await refreshCard(final.cardMessageId, card);
     logLine('info', `m1 run ${runId} case ${caseId} ${decision}`);
   }
 
@@ -598,8 +604,10 @@ export function createM1Requests({ config, store, bridge, lark, slot, clock = ()
       record.status = 'result_recorded';
       record.lastResult = { caseId, decision: parsed.decision, at: payload.created_at };
     });
-    const card = buildCaseDetailCard({ analysis: updated, runId, revision: latest.revision, caseId });
-    if (card !== null) await refreshCard(latest.cardMessageId, card);
+    await refreshDoc(runId);
+    const final = store.get(runId);
+    const card = buildCaseDetailCard({ analysis: updated, runId, revision: final.revision, caseId });
+    if (card !== null) await refreshCard(final.cardMessageId, card);
     await notify(replyId, `结果已登记：${parsed.decision}`);
     return true;
   }
@@ -627,8 +635,10 @@ export function createM1Requests({ config, store, bridge, lark, slot, clock = ()
     const latest = store.update(run.runId, (record) => {
       record.gaps = { status: reasons.length ? 'BLOCKED' : 'PASS', reasons };
     });
-    await refreshCard(latest.cardMessageId, buildGapCard({
-      gap: report, runId: latest.runId, revision: latest.revision,
+    await refreshDoc(run.runId);
+    const final = store.get(run.runId);
+    await refreshCard(final.cardMessageId, buildGapCard({
+      gap: report, runId: final.runId, revision: final.revision,
     }));
     return report;
   }
@@ -658,8 +668,10 @@ export function createM1Requests({ config, store, bridge, lark, slot, clock = ()
         unresolved: Array.isArray(handoff?.unresolved_bindings) ? handoff.unresolved_bindings : [],
       };
     });
-    await refreshCard(latest.cardMessageId, buildHandoffCard({
-      handoff, runId: latest.runId, revision: latest.revision,
+    await refreshDoc(run.runId);
+    const final = store.get(run.runId);
+    await refreshCard(final.cardMessageId, buildHandoffCard({
+      handoff, runId: final.runId, revision: final.revision,
     }));
     return handoff;
   }
@@ -757,6 +769,98 @@ export function createM1Requests({ config, store, bridge, lark, slot, clock = ()
       return true;
     }
     return false;
+  }
+
+  function artifactSafe(runId, name) {
+    try {
+      return store.readArtifact(runId, name);
+    } catch {
+      return undefined;
+    }
+  }
+
+  function projectNameOf(projectId) {
+    const list = Array.isArray(config?.projects) ? config.projects : [];
+    const found = list.find((project) => project?.id === projectId);
+    return typeof found?.name === 'string' && found.name !== '' ? found.name : projectId;
+  }
+
+  async function refreshLedger(runId) {
+    if (doc === null) return;
+    const run = store.get(runId);
+    if (!run) return;
+    const analysis = analysisOf(runId);
+    const cases = Array.isArray(analysis?.cases) ? analysis.cases : [];
+    const approved = cases.filter((item) => item.review_status === 'APPROVED').length;
+    const projectId = typeof run.projectId === 'string' && run.projectId !== '' ? run.projectId : 'default';
+    try {
+      const record = await doc.upsertLedger({
+        projectId,
+        projectName: projectNameOf(projectId),
+        entry: {
+          runId: run.runId,
+          analysisId: run.analysisId ?? '',
+          status: run.status,
+          cases: cases.length,
+          approved,
+          docUrl: run.doc?.url ?? '',
+        },
+      });
+      if (record && typeof record.token === 'string' && record.token !== '') {
+        store.update(runId, (r) => {
+          r.ledger = { token: record.token, url: record.url, status: record.status };
+        });
+      }
+    } catch (error) {
+      logLine('warn', `m1 ledger failed: ${error?.message ?? 'M1_DOC_LEDGER'}`);
+    }
+  }
+
+  async function ensureDoc(runId) {
+    if (doc === null) return undefined;
+    const run = store.get(runId);
+    const analysis = analysisOf(runId);
+    if (!run || analysis === undefined) return undefined;
+    if (run.doc) return run.doc;
+    const title = analysisDocTitle({ fileName: run.file?.fileName, analysisId: analysis.analysis_id });
+    let state;
+    try {
+      state = await doc.createDoc({ title, content: renderAnalysisDoc({ run, analysis }) });
+    } catch (error) {
+      logLine('warn', `m1 doc create failed: ${error?.message ?? 'M1_DOC_CREATE'}`);
+      state = { status: 'unknown', title };
+    }
+    store.update(runId, (r) => {
+      r.doc = state;
+    });
+    await refreshLedger(runId);
+    return state;
+  }
+
+  async function refreshDoc(runId) {
+    if (doc === null) return;
+    const run = store.get(runId);
+    if (!run || !run.doc || run.doc.status === 'unknown' || run.doc.status === 'disabled') return;
+    if (typeof run.doc.token !== 'string' || run.doc.token === '') return;
+    const analysis = analysisOf(runId);
+    if (analysis === undefined) return;
+    const content = renderAnalysisDoc({
+      run,
+      analysis,
+      gap: artifactSafe(runId, 'gap-report'),
+      handoff: artifactSafe(runId, 'handoff'),
+    });
+    let status;
+    try {
+      status = await doc.updateDoc({ token: run.doc.token, content });
+    } catch (error) {
+      logLine('warn', `m1 doc update failed: ${error?.message ?? 'M1_DOC_UPDATE'}`);
+      status = { status: 'stale' };
+    }
+    store.update(runId, (r) => {
+      r.doc = { ...r.doc, status: status.status, syncedAt: new Date(clock()).toISOString() };
+    });
+    await refreshLedger(runId);
   }
 
   async function handleMessage(message) {

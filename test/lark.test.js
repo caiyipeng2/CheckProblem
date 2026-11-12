@@ -465,3 +465,74 @@ test('sendFile refuses paths outside the working directory and is silent under d
   assert.deepEqual(await dry.sendFile({ chatId: 'oc_1', filePath: 'C:/root/a.md' }), { messageId: '' });
   assert.equal(calls.length, 0);
 });
+
+test('createDocument sends markdown over stdin and returns the token', async () => {
+  const { calls, run } = capture(() => envelope({
+    document: { document_id: 'docx_1', url: 'https://x.feishu.cn/docx/docx_1', revision_id: 1 },
+  }));
+  const lark = createLark({ run });
+
+  const res = await lark.createDocument({
+    title: 'M1 需求分析｜需求.docx',
+    content: '# M1\n\n正文',
+    folderToken: 'fld_1',
+  });
+
+  assert.deepEqual(res, { documentId: 'docx_1', url: 'https://x.feishu.cn/docx/docx_1' });
+  const { args, opts } = calls[0];
+  assert.deepEqual(args.slice(0, 2), ['docs', '+create']);
+  assert.equal(flag(args, '--title'), 'M1 需求分析｜需求.docx');
+  assert.equal(flag(args, '--content'), '-');
+  assert.equal(flag(args, '--doc-format'), 'markdown');
+  assert.equal(flag(args, '--parent-token'), 'fld_1');
+  assert.equal(opts.stdin, '# M1\n\n正文');
+});
+
+test('createDocument defaults to my_library when no folder is configured', async () => {
+  const { calls, run } = capture(() => envelope({ document: { document_id: 'docx_1', url: 'u' } }));
+
+  await createLark({ run }).createDocument({ title: 't', content: 'c' });
+
+  assert.equal(flag(calls[0].args, '--parent-position'), 'my_library');
+  assert.equal(flag(calls[0].args, '--parent-token'), undefined);
+});
+
+test('updateDocument overwrites the whole document with markdown', async () => {
+  const { calls, run } = capture(() => envelope({ document: { document_id: 'docx_1' } }));
+
+  const res = await createLark({ run }).updateDocument({ doc: 'docx_1', content: '# 新' });
+
+  assert.deepEqual(res, { documentId: 'docx_1' });
+  const { args, opts } = calls[0];
+  assert.deepEqual(args.slice(0, 2), ['docs', '+update']);
+  assert.equal(flag(args, '--doc'), 'docx_1');
+  assert.equal(flag(args, '--command'), 'overwrite');
+  assert.equal(flag(args, '--content'), '-');
+  assert.equal(opts.stdin, '# 新');
+});
+
+test('searchDocuments maps tokens, urls and unhighlighted titles', async () => {
+  const { calls, run } = capture(() => envelope({
+    results: [
+      {
+        entity_type: 'DOC',
+        result_meta: { token: 'docx_1', url: 'https://x/docx/docx_1', doc_types: 'DOCX' },
+        title_highlighted: '<h>M1</h> 需求分析',
+      },
+    ],
+  }));
+
+  const results = await createLark({ run }).searchDocuments({ query: 'M1 需求分析' });
+
+  assert.deepEqual(results, [{ token: 'docx_1', url: 'https://x/docx/docx_1', title: 'M1 需求分析', type: 'DOCX' }]);
+  assert.equal(flag(calls[0].args, '--query'), 'M1 需求分析');
+});
+
+test('document writes are suppressed under dryRun', async () => {
+  const { calls, run } = capture(() => envelope({ document: { document_id: 'x' } }));
+  const dry = createLark({ run, dryRun: true, log: { info() {}, warn() {} } });
+
+  assert.deepEqual(await dry.createDocument({ title: 't', content: 'c' }), { documentId: '', url: '' });
+  assert.deepEqual(await dry.updateDocument({ doc: 'd', content: 'c' }), { documentId: 'd' });
+  assert.equal(calls.length, 0);
+});

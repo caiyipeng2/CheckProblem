@@ -1,6 +1,6 @@
 # 蔡龙 × AI-Test-Agent M1 完整接入 — 设计文档
 
-日期：2026-11-12 ｜ 状态：方案已确认；第 1–4 步（配置/台账/桥、路由与抽取、分析/审核/结果登记、缺口/导出/handoff）已实施并通过全量测试；TAPD 联动与文档留存待后续步骤
+日期：2026-11-12 ｜ 状态：方案已确认；第 1–5 步（配置/台账/桥、路由与抽取、分析/审核/结果登记、缺口/导出/handoff、飞书文档留存）已实施并通过全量测试；TAPD 联动待后续步骤
 分支：`feat/m1-bot-integration`（worktree `.worktrees/m1-integration`）
 关联：`docs/superpowers/specs/2026-10-28-lark-code-agent-design.md`、`2026-10-29-tapd-bug-integration-design.md`、`2026-10-30-planning-document-story-decomposition-design.md`
 
@@ -346,7 +346,7 @@ any → handoff_blocked | handoff_ready（显式按钮，不自动）
 ### 9.1 归属与位置
 
 - 以登录用户（蔡逸鹏）身份创建，落在用户本人的飞书 Drive；`m1.doc.folderToken` 指定目标文件夹，未配置时用「我的空间」。
-- 每次 M1 分析一篇文档：标题 `M1 需求分析｜<文件名>｜<yyyy-mm-dd hh:mm>`，正文顶部写唯一标记 `M1:<analysis_id>` 便于找回。
+- 每次 M1 分析一篇文档：标题 `M1 需求分析｜<文件名>｜<analysis_id 后 16 位>`，正文顶部写唯一标记 `M1:<analysis_id>`。标题带短 id 是因为 `docs +search` 只匹配标题，便于创建结果未知时找回。
 - 另维护一篇《M1 分析台账｜<项目>》索引文档，汇总该项目的 `analysis_id`、状态、用例数、TAPD 链接、详情文档链接。
 
 ### 9.2 文档内容（一篇文档随流程更新）
@@ -364,7 +364,7 @@ any → handoff_blocked | handoff_ready（显式按钮，不自动）
 
 ### 9.3 创建与更新
 
-- 分析完成即创建文档并回填 `docToken/docUrl`，摘要卡出现 `[打开文档]`。
+- 分析草稿完成即创建文档并回填 `docToken/docUrl`，摘要卡出现 `[打开文档]`（open_url）。
 - 审核、结果登记、缺口报告、TAPD 建用例/建缺陷每个里程碑后，用最新数据重建 Markdown 并 `docs +update --command overwrite`。
 - 文档头注明「自动维护，勿直接编辑正文；批注请用评论」。
 - 创建成功但更新失败：保留旧版本，卡片标「文档未同步」，下次里程碑重试，不重复建文档。

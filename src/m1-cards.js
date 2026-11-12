@@ -36,6 +36,18 @@ function actionButton(label, value, { type = 'default', disabled = false } = {})
   };
 }
 
+function linkButton(label, url) {
+  buttonSeq += 1;
+  return {
+    tag: 'button',
+    name: `m1_link_${buttonSeq}`,
+    text: plain(label),
+    type: 'default',
+    width: 'fill',
+    behaviors: [{ type: 'open_url', default_url: url }],
+  };
+}
+
 function buttonRow(buttons) {
   return row(buttons.map((item) => column([item])));
 }
@@ -115,7 +127,7 @@ const ANALYSIS_TEMPLATES = {
 };
 
 export function buildAnalysisCard({
-  status, file = {}, summary = {}, errorCode = '', runId = '', revision = 0,
+  status, file = {}, summary = {}, errorCode = '', runId = '', revision = 0, docUrl = '',
 } = {}) {
   const label = ANALYSIS_LABELS[status];
   if (label === undefined) throw new Error('UNKNOWN_M1_STATUS');
@@ -152,6 +164,9 @@ export function buildAnalysisCard({
       actionButton('M0交接', actionValue('handoff', { runId, revision })),
       actionButton('导出报告', actionValue('export', { runId, revision })),
     ]));
+    if (typeof docUrl === 'string' && docUrl.startsWith('https://')) {
+      elements.push(buttonRow([linkButton('打开文档', docUrl)]));
+    }
   }
 
   const card = {

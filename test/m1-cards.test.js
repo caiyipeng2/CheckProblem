@@ -283,3 +283,19 @@ test('the case list offers a way back to the analysis summary', () => {
   const card = buildCaseListCard({ analysis: REVIEW_ANALYSIS, runId: 'run-1', revision: 2, page: 0 });
   assert.equal(JSON.stringify(card).includes('"action":"summary"'), true);
 });
+
+test('the analysis card links to the retained document when available', () => {
+  const card = buildAnalysisCard({
+    status: 'drafted',
+    file: { fileName: '需求.docx', bytes: 2048 },
+    summary: { counts: { cases: 1 } },
+    runId: 'run-1',
+    revision: 3,
+    docUrl: 'https://x.feishu.cn/docx/docx_1',
+  });
+  const text = JSON.stringify(card);
+
+  assert.equal(text.includes('"type":"open_url"'), true);
+  assert.equal(text.includes('https://x.feishu.cn/docx/docx_1'), true);
+  assert.match(text, /打开文档/);
+});

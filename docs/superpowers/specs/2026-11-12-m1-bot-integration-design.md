@@ -1,6 +1,6 @@
 # 蔡龙 × AI-Test-Agent M1 完整接入 — 设计文档
 
-日期：2026-11-12 ｜ 状态：方案已确认；第 1–6 步（配置/台账/桥、路由与抽取、分析/审核/结果登记、缺口/导出/handoff、文档留存、TAPD 测试用例）已实施并通过全量测试；TAPD 真实环境验证与缺陷联动待后续步骤
+日期：2026-11-12 ｜ 状态：方案已确认；增补见 `2026-11-12-m1-intent-doc-ingestion-design.md`（意图分流与文档富集，覆盖本文的链接/自动触发/内嵌抓取边界）；第 1–6 步已实施并通过全量测试，TAPD /tcases 已在 weapon workspace 真实验证通过；缺陷联动待后续步骤
 分支：`feat/m1-bot-integration`（worktree `.worktrees/m1-integration`）
 关联：`docs/superpowers/specs/2026-10-28-lark-code-agent-design.md`、`2026-10-29-tapd-bug-integration-design.md`、`2026-10-30-planning-document-story-decomposition-design.md`
 
@@ -36,8 +36,8 @@
 - 不做 M0 真实设备执行；`M1绑定` 只生成 handoff 信封，不运行设备、不安装包、不点屏幕。
 - 不做 TAPD 用例的测试计划分配、执行记录回写和自动状态流转。
 - 不做 TAPD 缺陷的自动状态流转、自动指派和自动关闭。
-- 不做飞书文档链接作为分析输入（链接抽取留二期）。
-- 不做多文档批量分析、增量文档同步、任意链接递归抓取。
+- 链接输入、自动触发与内嵌内容抓取由增补规格覆盖，本文不再限制。
+- 不做多文档批量分析、增量文档同步；链接递归深度与数量上限见增补规格。
 - 不修改 M1 的模型提示词、校验规则和输出契约；机器人只调用现有 CLI 并展示结果。
 - 不自动把 TAPD 历史缺陷升级为 `known_bug`；类别与来源锚点必须由人确认。
 
@@ -81,7 +81,7 @@
 - 测试用例：`POST https://api.tapd.cn/tcases` 创建，返回 `data.Tcase.id`；`GET /tcases` 查询（`workspace_id` 必填，`name` 模糊匹配，分页 `page`/`limit`，`limit` 上限 200）；`GET /tcases/count` 计数；`POST /tcases` 带 `id` 为更新。
 - 用例字段：`name`、`steps`、`precondition`、`expectation`、`type`（功能测试/性能测试/安全性测试/其他）、`priority`（高/中/低）、`status`（`normal|updating|abandon`）、`category_id`（用例目录，示例值为 `-1`）、`creator`。
 - 缺陷：现有机器人已验证 `POST /bugs`、`GET /bugs`、`POST /files/upload_image` 可用；TAPD 没有删除缺陷接口。
-- **待实测**：官方文档示例使用 Basic Auth，机器人现有令牌是 Bearer。必须先在测试 workspace 验证 `POST/GET /tcases` 与 Bearer 兼容，验证不通过不启用生产。
+- **已实测（2026-11-12，weapon 59180547）**：Bearer 令牌可创建（`POST /tcases` 返回 ID）、按名称查询（`GET /tcases`）与软废弃（`POST /tcases` + `status=abandon`）；验证用例 1159180547001000002 已置为 abandon。
 
 ### 3.4 飞书在线文档（上一轮已核实，需私测群实测）
 

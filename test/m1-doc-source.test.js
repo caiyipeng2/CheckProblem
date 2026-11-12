@@ -68,8 +68,9 @@ test('the supplement renders every asset class and the unread list', () => {
     unresolved: ['外部链接：https://example.com'],
   });
 
-  assert.match(doc, /图片说明/);
+  assert.match(doc, /画面文字说明/);
   assert.match(doc, /界面说明/);
+  assert.match(doc, /未附图片文件/);
   assert.match(doc, /画板 board_1/);
   assert.match(doc, /开始/);
   assert.match(doc, /内嵌表格 sheet_a/);

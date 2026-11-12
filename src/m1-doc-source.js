@@ -118,7 +118,7 @@ export function renderSupplement({
   const unread = [...unresolved];
 
   if (images.length > 0) {
-    parts.push('### 图片说明', '');
+    parts.push('### 画面文字说明（以下均为文字描述，未附图片文件；不要生成 image_observations）', '');
     for (const image of images) {
       parts.push(`- ${image.name || '图片'}：${image.alt || '（无描述，需人工确认）'}`);
     }

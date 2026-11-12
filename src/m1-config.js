@@ -239,6 +239,7 @@ function normalizeIngest(raw) {
   if (!isPlainObject(raw)) fail('ingest', 'must be an object');
   return {
     maxLinkedDocs: positiveInt(raw.maxLinkedDocs, 'ingest.maxLinkedDocs', 3),
+    maxIndexDocs: positiveInt(raw.maxIndexDocs, 'ingest.maxIndexDocs', 5),
     maxLinkedChars: positiveInt(raw.maxLinkedChars, 'ingest.maxLinkedChars', 20_000),
     maxSheetRows: positiveInt(raw.maxSheetRows, 'ingest.maxSheetRows', 200),
     maxSheetCols: positiveInt(raw.maxSheetCols, 'ingest.maxSheetCols', 30),

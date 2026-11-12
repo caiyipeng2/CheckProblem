@@ -481,10 +481,26 @@ test('M1分析 with permission drafts cases and shows the case-list button', asy
   assert.match(card, /用例列表/);
 });
 
-test('a BLOCKED analysis run is recorded with its fixed category', async (t) => {
+test('a BLOCKED run with a usable analysis still becomes a draft with gaps', async (t) => {
+  const h = makeHarness(t, {
+    m1Overrides: { model: { allow: true } },
+    analyzeRun: { status: 'BLOCKED', category: 'DOCUMENT_ANALYSIS_FAILED', counts: { cases: 1, gaps: 1 } },
+  });
+  await h.requests.handleMessage(textMessage('om_1', 'M1分析'));
+  await h.requests.handleMessage(fileMessage('om_2', '需求.docx'));
+  await h.requests.whenIdle();
+
+  const [run] = h.store.list();
+  assert.equal(run.status, 'drafted');
+  assert.equal(run.counts.gaps, 1);
+  assert.match(JSON.stringify(lastCard(h.larkCalls)), /覆盖缺口 1 个/);
+});
+
+test('a BLOCKED run without a usable analysis is recorded with its category', async (t) => {
   const h = makeHarness(t, {
     m1Overrides: { model: { allow: true } },
     analyzeRun: { status: 'BLOCKED', category: 'MODEL_ACCESS_NOT_AUTHORIZED', counts: {} },
+    analyzeAnalysis: null,
   });
   await h.requests.handleMessage(textMessage('om_1', 'M1分析'));
   await h.requests.handleMessage(fileMessage('om_2', '需求.docx'));

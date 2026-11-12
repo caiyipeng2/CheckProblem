@@ -148,6 +148,8 @@ export function buildAnalysisCard({
       `需求 ${Number(counts.requirements) || 0} · 风险 ${Number(counts.risks) || 0}`
       + ` · 测试点 ${Number(counts.testpoints) || 0} · 用例 ${Number(counts.cases) || 0}`,
     ));
+    const gaps = Number(counts.gaps) || 0;
+    if (gaps > 0) elements.push(div(`覆盖缺口 ${gaps} 个，审核前请先查看缺口报告。`));
     elements.push(div('用例必须逐条人工审核；未通过的用例不会写入 TAPD。'));
   } else if (status === 'analysis_failed') {
     elements.push(div(`错误码：${clip(errorCode, 60) || 'M1_ANALYSIS_FAILED'}`));

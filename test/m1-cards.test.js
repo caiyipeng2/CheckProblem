@@ -364,3 +364,14 @@ test('the duplicate card explains that the existing analysis is reused', () => {
   assert.match(card, /已复用旧结果/);
   assert.equal(card.includes('"button"'), false);
 });
+
+test('a drafted card calls out coverage gaps', () => {
+  const text = JSON.stringify(buildAnalysisCard({
+    status: 'drafted',
+    file: { fileName: '需求.docx', bytes: 1 },
+    summary: { counts: { cases: 3, gaps: 2 } },
+    runId: 'run-1',
+    revision: 1,
+  }));
+  assert.match(text, /覆盖缺口 2 个/);
+});

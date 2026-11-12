@@ -344,16 +344,12 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       return;
     }
 
-    if (runJson?.status === 'BLOCKED') {
-      const code = safeCode(runJson.category) || FALLBACK_ERROR[kind];
+    if (typeof analysis?.analysis_id !== 'string' || !Array.isArray(analysis.cases)) {
+      // BLOCKED is also the successful-with-gaps status; without a usable
+      // analysis.json it is still a failure, and the run category is the code.
+      const code = safeCode(runJson?.category) || 'M1_OUTPUT_INVALID';
       await failRun({
         runId, kind, file: { ...file, fileSize: bytes }, errorCode: code, cardMessageId,
-      });
-      return;
-    }
-    if (typeof analysis?.analysis_id !== 'string' || !Array.isArray(analysis.cases)) {
-      await failRun({
-        runId, kind, file: { ...file, fileSize: bytes }, errorCode: 'M1_OUTPUT_INVALID', cardMessageId,
       });
       return;
     }

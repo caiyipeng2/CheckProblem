@@ -592,3 +592,19 @@ test('readSheet returns the cell matrix for a bounded range', async () => {
   assert.equal(flag(args, '--range'), 'A1:AD200');
   assert.equal(flag(args, '--include'), 'value');
 });
+
+test('downloadDriveFile saves an attachment and reports its path', async () => {
+  const { calls, run } = capture(() => envelope({ saved_path: 'C:/tmp/a.xlsx', size_bytes: 12 }));
+
+  const res = await createLark({ run }).downloadDriveFile({
+    token: 'file_1',
+    outputPath: 'C:/tmp/a.xlsx',
+  });
+
+  assert.deepEqual(res, { path: 'C:/tmp/a.xlsx', size: 12 });
+  const { args } = calls[0];
+  assert.deepEqual(args.slice(0, 2), ['drive', '+download']);
+  assert.equal(flag(args, '--file-token'), 'file_1');
+  assert.equal(flag(args, '--output'), 'C:/tmp/a.xlsx');
+  assert.equal(args.includes('--overwrite'), true);
+});

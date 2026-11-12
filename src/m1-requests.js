@@ -1174,7 +1174,120 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     return out;
   }
 
-  async function enrichLinkDocument({ primary, xml, mainToken, limits = {} }) {
+  function attachmentKind(item) {
+    const name = String(item?.name ?? '').toLowerCase();
+    const mime = String(item?.mime ?? '').toLowerCase();
+    if (name.endsWith('.xlsx') || name.endsWith('.xlsm') || mime.includes('spreadsheetml')) return 'xlsx';
+    if (name.endsWith('.pdf') || mime === 'application/pdf') return 'pdf';
+    if (name.endsWith('.docx') || mime.includes('wordprocessingml')) return 'docx';
+    if (name.endsWith('.csv')) return 'csv';
+    if (/\.(md|markdown|txt|json)$/.test(name)) return 'text';
+    return '';
+  }
+
+  function clipCsv(text, maxRows = 200) {
+    const lines = String(text ?? '').split(/\r?\n/);
+    return lines.slice(0, maxRows).join('\n') + (lines.length > maxRows ? '\n（CSV 已截断）' : '');
+  }
+
+  async function extractAttachments({ structure, assetsDir, limits }) {
+    const extracted = [];
+    const unresolved = [];
+    const list = Array.isArray(structure?.attachments) ? structure.attachments : [];
+    if (list.length === 0) return { extracted, unresolved };
+    if (typeof assetsDir !== 'string' || assetsDir === '') {
+      for (const item of list) unresolved.push(`附件 ${item.name || item.token}：未提取内容`);
+      return { extracted, unresolved };
+    }
+
+    mkdirSync(assetsDir, { recursive: true });
+    const maxBytes = limits.maxAttachmentBytes ?? 50 * 1024 * 1024;
+    const maxCount = limits.maxAttachments ?? 5;
+    const limitChars = 50_000;
+
+    for (const item of list.slice(0, maxCount)) {
+      const name = item.name || item.token;
+      if (item.size > maxBytes) {
+        unresolved.push(`附件 ${name}：超过大小上限`);
+        continue;
+      }
+      const kind = attachmentKind(item);
+      if (kind === '') {
+        unresolved.push(`附件 ${name}：类型不支持`);
+        continue;
+      }
+
+      const target = join(assetsDir, `${item.token}-${safeSourceName(item.name || item.token)}`);
+      try {
+        const saved = await lark.downloadDriveFile({ token: item.token, outputPath: target });
+        const actual = Number.isFinite(saved?.size) && saved.size > 0 ? saved.size : statSync(target).size;
+        if (actual > maxBytes) {
+          unresolved.push(`附件 ${name}：超过大小上限`);
+          continue;
+        }
+      } catch {
+        unresolved.push(`附件 ${name}：下载失败`);
+        continue;
+      }
+
+      try {
+        if (kind === 'docx') {
+          const extractDir = join(assetsDir, `${item.token}-extract`);
+          const extractedDoc = await bridge.extractDocument({ input: target, outputDir: extractDir });
+          if (!extractedDoc.ok) {
+            unresolved.push(`附件 ${name}：${extractedDoc.code}`);
+            continue;
+          }
+          const source = JSON.parse(readFileSync(join(extractDir, 'source.json'), 'utf8'));
+          const text = (Array.isArray(source?.sections) ? source.sections : [])
+            .map((section) => String(section.text ?? ''))
+            .join('\n')
+            .trim();
+          if (text === '') {
+            unresolved.push(`附件 ${name}：未提取到文本`);
+            continue;
+          }
+          extracted.push({ name, content: text.slice(0, limitChars) });
+        } else if (kind === 'xlsx' || kind === 'pdf') {
+          const output = join(assetsDir, `${item.token}.json`);
+          const script = join(config?.root ?? '.', 'scripts', 'm1-asset-extract.py');
+          const parsed = await bridge.extractAsset({ script, file: target, kind, output });
+          if (!parsed.ok || parsed.json?.ok !== true) {
+            unresolved.push(`附件 ${name}：${parsed.code ?? parsed.json?.code ?? '解析失败'}`);
+            continue;
+          }
+          if (kind === 'xlsx') {
+            const table = sheetToMarkdown(
+              (parsed.json.rows ?? []).map((row) => row.map((value) => ({ value }))),
+              { maxRows: limits.maxSheetRows ?? 200, maxCols: limits.maxSheetCols ?? 30 },
+            );
+            extracted.push({ name, content: table || '（空表）' });
+          } else {
+            const text = String(parsed.json.text ?? '').trim();
+            if (text === '') {
+              unresolved.push(`附件 ${name}：未提取到文本`);
+              continue;
+            }
+            extracted.push({ name, content: text.slice(0, limitChars) });
+          }
+        } else {
+          let text = readFileSync(target, 'utf8');
+          if (kind === 'csv') text = clipCsv(text, limits.maxSheetRows ?? 200);
+          text = text.trim();
+          if (text === '') {
+            unresolved.push(`附件 ${name}：空文件`);
+            continue;
+          }
+          extracted.push({ name, content: text.slice(0, limitChars) });
+        }
+      } catch {
+        unresolved.push(`附件 ${name}：解析失败`);
+      }
+    }
+    return { extracted, unresolved };
+  }
+
+  async function enrichLinkDocument({ primary, xml, mainToken, limits = {}, assetsDir }) {
     const structure = parseDocumentStructure(xml);
     const unresolved = [];
     const whiteboards = [];
@@ -1232,9 +1345,9 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       unresolved.push(`外部链接：${url}`);
     }
 
-    const attachments = structure.attachments
-      .slice(0, limits.maxAttachments ?? 5)
-      .map((item) => ({ name: item.name, token: item.token }));
+    const attachmentResult = await extractAttachments({ structure, assetsDir, limits });
+    const attachments = attachmentResult.extracted;
+    unresolved.push(...attachmentResult.unresolved);
     const videos = structure.videos
       .slice(0, limits.maxVideos ?? 2)
       .map((item) => ({ name: item.name, token: item.token }));
@@ -1284,21 +1397,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     }
 
     const fileName = titleOf(content) || `飞书文档 ${link.token.slice(-8)}`;
-    let xml = '';
-    try {
-      const structure = await lark.fetchDocument({ doc: link.url, format: 'xml' });
-      xml = String(structure?.content ?? '');
-    } catch (error) {
-      logLine('warn', `m1 doc structure failed: ${error?.message ?? 'M1_DOC_STRUCTURE'}`);
-    }
-    const composed = await enrichLinkDocument({
-      primary: content,
-      xml,
-      mainToken: link.token,
-      limits: m1?.ingest ?? {},
-    });
-    const finalBytes = Buffer.byteLength(composed, 'utf8');
-    const file = { fileName, fileSize: finalBytes };
+    const file = { fileName, fileSize: bytes };
     const { run, cardMessageId } = await beginRun({ message, file, actor, kind });
     const runId = run.runId;
 
@@ -1316,15 +1415,42 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       const sourceDir = join(m1.paths.dir, runId, 'source');
       mkdirSync(sourceDir, { recursive: true });
       writeFileSync(join(sourceDir, 'raw.md'), content);
+
+      let xml = '';
+      try {
+        const structure = await lark.fetchDocument({ doc: link.url, format: 'xml' });
+        xml = String(structure?.content ?? '');
+      } catch (error) {
+        logLine('warn', `m1 doc structure failed: ${error?.message ?? 'M1_DOC_STRUCTURE'}`);
+      }
+
+      let composed;
+      try {
+        composed = await enrichLinkDocument({
+          primary: content,
+          xml,
+          mainToken: link.token,
+          limits: m1?.ingest ?? {},
+          assetsDir: join(sourceDir, 'assets'),
+        });
+      } catch (error) {
+        logLine('warn', `m1 enrichment failed: ${error?.message ?? 'M1_ENRICH_FAILED'}`);
+        composed = composeDocument({ primary: content, maxBytes });
+      }
+      const finalBytes = Buffer.byteLength(composed, 'utf8');
+      const shown = { fileName, fileSize: finalBytes };
+      store.update(runId, (record) => {
+        record.file = shown;
+      });
       writeFileSync(join(sourceDir, 'structure.xml'), xml);
       const sourcePath = join(sourceDir, 'document.md');
       writeFileSync(sourcePath, composed);
 
       if (!modelAllowed) {
-        await executeExtract({ runId, cardMessageId, file, bytes: finalBytes, sourcePath });
+        await executeExtract({ runId, cardMessageId, file: shown, bytes: finalBytes, sourcePath });
         return;
       }
-      await executeAnalyze({ runId, cardMessageId, file, bytes: finalBytes, sourcePath });
+      await executeAnalyze({ runId, cardMessageId, file: shown, bytes: finalBytes, sourcePath });
     } catch (error) {
       logLine('error', `m1 link analysis failed: ${error?.message ?? FALLBACK_ERROR[kind]}`);
       await failRun({ runId, kind, file, errorCode: FALLBACK_ERROR[kind], cardMessageId });

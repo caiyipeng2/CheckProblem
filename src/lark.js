@@ -258,6 +258,24 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
       };
     },
 
+    async downloadDriveFile({ token, outputPath }) {
+      const safeToken = requireSafeId('fileToken', token);
+      if (typeof outputPath !== 'string' || outputPath === '') {
+        throw new LarkError('invalid download output path');
+      }
+      if (dryRun) {
+        log?.info?.(`[dry-run] downloadDriveFile ${safeToken}`);
+        return { path: '', size: 0 };
+      }
+      const data = await call([
+        'drive', '+download', '--file-token', safeToken, '--output', outputPath, '--overwrite',
+      ]);
+      return {
+        path: typeof data.saved_path === 'string' ? data.saved_path : outputPath,
+        size: Number.isFinite(data.size_bytes) ? data.size_bytes : 0,
+      };
+    },
+
     async exportWhiteboardRaw({ token }) {
       const safeToken = requireSafeId('whiteboardToken', token);
       const data = await call(['whiteboard', '+export', '--whiteboard-token', safeToken, '--output-type', 'raw']);

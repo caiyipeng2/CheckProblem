@@ -16,7 +16,7 @@ const MANIFEST = {
 const SOURCE = {
   source_id: 'source-c6cea9f3ed755d9e2dfe',
   model_access: false,
-  sections: [{ section_id: 'section-1', title: '需求' }],
+  sections: [{ section_id: 'section-1', title: '需求', text: '附件正文' }],
 };
 
 const ANALYSIS = {
@@ -88,6 +88,7 @@ function makeHarness(t, {
   };
   const config = {
     chatId: 'oc_chat',
+    root: dir,
     triggerKeyword: '蔡龙',
     m1,
     paths: { imagesDir: join(dir, 'tmp') },
@@ -135,6 +136,12 @@ function makeHarness(t, {
       larkCalls.push({ op: 'sheet', token, sheetId });
       return [[{ value: '名称' }, { value: '目标' }], [{ value: '金币' }, { value: '6000' }]];
     },
+    async downloadDriveFile({ token, outputPath }) {
+      larkCalls.push({ op: 'downloadDrive', token, outputPath });
+      mkdirSync(dirname(outputPath), { recursive: true });
+      writeFileSync(outputPath, 'asset-bytes');
+      return { path: outputPath, size: 11 };
+    },
     async downloadFile({ messageId, fileKey, outputPath }) {
       larkCalls.push({ op: 'downloadFile', messageId, fileKey, outputPath });
       mkdirSync(dirname(outputPath), { recursive: true });
@@ -153,6 +160,13 @@ function makeHarness(t, {
       writeFileSync(join(outputDir, 'document-manifest.json'), JSON.stringify(MANIFEST));
       writeFileSync(join(outputDir, 'source.json'), JSON.stringify(SOURCE));
       return bridgeResult ?? { ok: true };
+    },
+    async extractAsset({ script, file, kind, output }) {
+      bridgeCalls.push({ op: 'asset', script, file, kind, output });
+      if (kind === 'xlsx') {
+        return { ok: true, json: { ok: true, rows: [['名称', '目标'], ['金币', '6000']], truncated: false } };
+      }
+      return { ok: true, json: { ok: true, text: 'PDF 正文', truncated: false } };
     },
     async analyzeDocument({ input, outputDir, allowModel }) {
       bridgeCalls.push({ op: 'analyze', input, outputDir, allowModel });
@@ -1156,4 +1170,58 @@ test('link analysis enriches images, boards, sheets, related docs and unread lin
   assert.match(doc, /外部链接：https:\/\/example\.com\/page/);
   assert.equal(existsSync(join(dir, 'raw.md')), true);
   assert.equal(existsSync(join(dir, 'structure.xml')), true);
+});
+
+test('link attachments are downloaded and extracted into the supplement', async (t) => {
+  const xml = [
+    '<source name="配置.xlsx" mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" size="10" token="file_x"/>',
+    '<source name="说明.pdf" mime="application/pdf" size="10" token="file_p"/>',
+    '<source name="详细.docx" mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document" size="10" token="file_d"/>',
+    '<figure><source name="演示.mp4" mime="video/mp4" size="10" token="file_v"/></figure>',
+  ].join('');
+  const h = makeHarness(t, {
+    m1Overrides: LINK_M1,
+    larkOverrides: {
+      async fetchDocument({ format = 'markdown' }) {
+        if (format === 'xml') return { documentId: 'docx_1', revisionId: 7, content: xml };
+        return { documentId: 'docx_1', revisionId: 7, content: '# 需求\n\n正文' };
+      },
+    },
+  });
+
+  await h.requests.handleMessage(textMessage('om_1', `蔡龙 ${LINK}`));
+  await h.requests.whenIdle();
+
+  const [run] = h.store.list();
+  const doc = readFileSync(join(h.dir, 'state', 'm1', run.runId, 'source', 'document.md'), 'utf8');
+  assert.match(doc, /附件：配置\.xlsx/);
+  assert.match(doc, /金币/);
+  assert.match(doc, /PDF 正文/);
+  assert.match(doc, /附件正文/);
+  assert.match(doc, /视频 演示\.mp4：尚未生成画面描述/);
+  assert.equal(h.bridgeCalls.filter((call) => call.op === 'asset').length, 2);
+});
+
+test('an attachment download failure is listed as unread, not fatal', async (t) => {
+  const xml = '<source name="配置.xlsx" mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" size="10" token="file_x"/>';
+  const h = makeHarness(t, {
+    m1Overrides: LINK_M1,
+    larkOverrides: {
+      async fetchDocument({ format = 'markdown' }) {
+        if (format === 'xml') return { documentId: 'docx_1', revisionId: 7, content: xml };
+        return { documentId: 'docx_1', revisionId: 7, content: '# 需求\n\n正文' };
+      },
+      async downloadDriveFile() {
+        throw new Error('no scope');
+      },
+    },
+  });
+
+  await h.requests.handleMessage(textMessage('om_1', `蔡龙 ${LINK}`));
+  await h.requests.whenIdle();
+
+  const [run] = h.store.list();
+  assert.equal(run.status, 'drafted');
+  const doc = readFileSync(join(h.dir, 'state', 'm1', run.runId, 'source', 'document.md'), 'utf8');
+  assert.match(doc, /附件 配置\.xlsx：下载失败/);
 });

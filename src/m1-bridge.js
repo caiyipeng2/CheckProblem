@@ -7,7 +7,7 @@
 // record or a group card.
 
 import { readFileSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 
 import { run } from './runner.js';
 
@@ -133,6 +133,34 @@ export function createM1Bridge({ python, log, runImpl = run, readFile = readFile
       args.push('--output', out);
       // The CLI exits 2 when the report is BLOCKED but still writes the JSON.
       return withOutput('report-m1-gaps', args, out, python.timeoutMs, [0, 2]);
+    },
+
+    async extractAsset({ script, file, kind, output }) {
+      const command = required(script, 'script');
+      const out = required(output, 'output');
+      const res = await runImpl(python.executable, [
+        command,
+        required(file, 'file'),
+        '--kind',
+        required(kind, 'kind'),
+        '--output',
+        out,
+      ], { cwd: dirname(command), env, timeoutMs: python.extractTimeoutMs });
+      log?.info?.(`m1-bridge: asset ${kind} exit ${res.code}`);
+      if (res.code === 124) return { ok: false, code: 'M1_TIMEOUT', exitCode: 124 };
+      if (res.code === 127) return { ok: false, code: 'M1_SPAWN_FAILED', exitCode: 127 };
+      if (res.code !== 0) return { ok: false, code: 'M1_EXIT', exitCode: res.code };
+      let raw;
+      try {
+        raw = readFile(out, 'utf8');
+      } catch {
+        return { ok: false, code: 'M1_OUTPUT_UNREADABLE' };
+      }
+      try {
+        return { ok: true, json: JSON.parse(raw) };
+      } catch {
+        return { ok: false, code: 'M1_OUTPUT_INVALID' };
+      }
     },
 
     promoteM1({ input, output }) {

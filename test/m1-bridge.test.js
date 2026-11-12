@@ -213,3 +213,36 @@ test('a nonzero exit without an output file is still a failure', async () => {
     { ok: false, code: 'M1_OUTPUT_UNREADABLE' },
   );
 });
+
+test('extractAsset runs the asset script and returns parsed JSON', async () => {
+  const out = outputFile('asset');
+  const { bridge, calls } = harness({ files: { [out]: '{"ok":true,"rows":[["a"]]}' } });
+
+  const result = await bridge.extractAsset({
+    script: 'C:/repo/scripts/m1-asset-extract.py',
+    file: 'C:/tmp/a.xlsx',
+    kind: 'xlsx',
+    output: out,
+  });
+
+  assert.deepEqual(result, { ok: true, json: { ok: true, rows: [['a']] } });
+  assert.deepEqual(argsOf(calls[0]), [
+    'C:/repo/scripts/m1-asset-extract.py', 'C:/tmp/a.xlsx', '--kind', 'xlsx', '--output', out,
+  ]);
+  assert.equal(calls[0].options.cwd, 'C:/repo/scripts');
+  assert.equal(calls[0].options.timeoutMs, PYTHON.extractTimeoutMs);
+});
+
+test('extractAsset maps timeout and unreadable output to fixed codes', async () => {
+  const timedOut = harness({ result: { code: 124, stdout: '', stderr: '' } });
+  assert.deepEqual(
+    await timedOut.bridge.extractAsset({ script: 's.py', file: 'f', kind: 'pdf', output: 'missing.json' }),
+    { ok: false, code: 'M1_TIMEOUT', exitCode: 124 },
+  );
+
+  const missing = harness();
+  assert.deepEqual(
+    await missing.bridge.extractAsset({ script: 's.py', file: 'f', kind: 'pdf', output: 'missing.json' }),
+    { ok: false, code: 'M1_OUTPUT_UNREADABLE' },
+  );
+});

@@ -352,3 +352,15 @@ test('the analysis card offers TAPD case creation only when configured', () => {
   assert.equal(JSON.stringify(buildAnalysisCard(base)).includes('"action":"tapd_cases"'), false);
   assert.equal(JSON.stringify(buildAnalysisCard({ ...base, tapdReady: true })).includes('"action":"tapd_cases"'), true);
 });
+
+test('the duplicate card explains that the existing analysis is reused', () => {
+  const card = JSON.stringify(buildExtractCard({
+    status: 'duplicate',
+    file: { fileName: '需求.docx', bytes: 10 },
+    runId: 'run-2',
+  }));
+
+  assert.match(card, /重复文档/);
+  assert.match(card, /已复用旧结果/);
+  assert.equal(card.includes('"button"'), false);
+});

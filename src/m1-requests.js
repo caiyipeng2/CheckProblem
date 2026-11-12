@@ -9,6 +9,7 @@
 //   - the model is called only with an explicit `M1分析` and `model.allow`;
 //   - failures are stored as fixed codes, never as child or model text.
 
+import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
@@ -32,14 +33,16 @@ import {
 } from './m1-input.js';
 import { analysisDocTitle, renderAnalysisDoc } from './m1-doc.js';
 import { renderCasesCsv, renderReportMarkdown } from './m1-export.js';
+import { extractDocLinks } from './intent.js';
 import { parseResultReply } from './m1-result-input.js';
 import { buildCaseName, caseExists, caseMarker, planCaseBatch } from './m1-tapd-cases.js';
-import { extractPlainText } from './trigger.js';
+import { extractPlainText, hasTrigger } from './trigger.js';
 
 const PENDING_TTL_MS = 5 * 60 * 1000;
 
 const NOTICES = {
   filePrompt: '请在本群发送 DOCX / Markdown / TXT 文件（5 分钟内有效）。',
+  multipleLinks: '一次只处理一个文档，请只发一条链接。',
   forbidden: '你没有 M1 提取权限。',
   busy: '正在处理其他任务，请稍后再试。',
   badType: '只支持 .docx、.md、.markdown、.txt 文件，请重新发送。',
@@ -83,6 +86,10 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
   const allowed = new Set(Array.isArray(m1?.allowedSenders) ? m1.allowedSenders : []);
   const reviewers = new Set(Array.isArray(m1?.reviewers) ? m1.reviewers : []);
   const modelAllowed = m1?.model?.allow === true;
+  const documentHosts = Array.isArray(m1?.documentHosts) ? m1.documentHosts : [];
+  const autoEnabled = m1?.auto?.enabled === true;
+  const autoSenders = new Set(Array.isArray(m1?.auto?.senders) ? m1.auto.senders : []);
+  const senderNames = new Map();
   const maxBytes = Number.isFinite(m1?.limits?.maxDocumentBytes)
     ? m1.limits.maxDocumentBytes
     : 20 * 1024 * 1024;
@@ -224,6 +231,51 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     }
   }
 
+  async function executeExtract({ runId, cardMessageId, file, bytes, sourcePath }) {
+    const extractDir = join(m1.paths.dir, runId, 'extract');
+    const extracted = await bridge.extractDocument({ input: sourcePath, outputDir: extractDir });
+    if (!extracted.ok) {
+      await failRun({
+        runId, kind: 'extract', file: { ...file, fileSize: bytes }, errorCode: extracted.code, cardMessageId,
+      });
+      return;
+    }
+
+    let manifest;
+    let source;
+    try {
+      manifest = JSON.parse(readFileSync(join(extractDir, 'document-manifest.json'), 'utf8'));
+      source = JSON.parse(readFileSync(join(extractDir, 'source.json'), 'utf8'));
+    } catch {
+      await failRun({
+        runId, kind: 'extract', file: { ...file, fileSize: bytes }, errorCode: 'M1_OUTPUT_INVALID', cardMessageId,
+      });
+      return;
+    }
+
+    const summary = {
+      sha256: manifest?.file_sha256 ?? manifest?.fingerprint?.sha256 ?? '',
+      extractorVersion: manifest?.extractor_version ?? '',
+      sections: Array.isArray(source?.sections) ? source.sections.length : 0,
+      blocks: Array.isArray(manifest?.blocks) ? manifest.blocks.length : 0,
+      sourceId: source?.source_id ?? '',
+      modelAccess: source?.model_access === true,
+    };
+
+    store.update(runId, (record) => {
+      record.status = 'extracted';
+      record.file = { fileName: file.fileName, bytes };
+      record.summary = summary;
+    });
+    await refreshCard(cardMessageId, buildExtractCard({
+      status: 'extracted',
+      file: { fileName: file.fileName, bytes },
+      summary,
+      runId,
+    }));
+    logLine('info', `m1 run ${runId} extracted (${summary.sections} sections)`);
+  }
+
   async function extractDocument({ message, file, actor }) {
     const kind = 'extract';
     const { run, cardMessageId } = await beginRun({ message, file, actor, kind });
@@ -239,54 +291,91 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
         return;
       }
 
-      const extractDir = join(m1.paths.dir, runId, 'extract');
-      const extracted = await bridge.extractDocument({ input: staged.sourcePath, outputDir: extractDir });
-      if (!extracted.ok) {
-        await failRun({
-          runId, kind, file: { ...file, fileSize: staged.bytes }, errorCode: extracted.code, cardMessageId,
-        });
-        return;
-      }
-
-      let manifest;
-      let source;
-      try {
-        manifest = JSON.parse(readFileSync(join(extractDir, 'document-manifest.json'), 'utf8'));
-        source = JSON.parse(readFileSync(join(extractDir, 'source.json'), 'utf8'));
-      } catch {
-        await failRun({
-          runId, kind, file: { ...file, fileSize: staged.bytes }, errorCode: 'M1_OUTPUT_INVALID', cardMessageId,
-        });
-        return;
-      }
-
-      const summary = {
-        sha256: manifest?.file_sha256 ?? manifest?.fingerprint?.sha256 ?? '',
-        extractorVersion: manifest?.extractor_version ?? '',
-        sections: Array.isArray(source?.sections) ? source.sections.length : 0,
-        blocks: Array.isArray(manifest?.blocks) ? manifest.blocks.length : 0,
-        sourceId: source?.source_id ?? '',
-        modelAccess: source?.model_access === true,
-      };
-
-      store.update(runId, (record) => {
-        record.status = 'extracted';
-        record.file = { fileName: file.fileName, bytes: staged.bytes };
-        record.summary = summary;
-      });
-      await refreshCard(cardMessageId, buildExtractCard({
-        status: 'extracted',
-        file: { fileName: file.fileName, bytes: staged.bytes },
-        summary,
+      if (await duplicateFile({ message, runId, cardMessageId, file, staged })) return;
+      await executeExtract({
         runId,
-      }));
-      logLine('info', `m1 run ${runId} extracted (${summary.sections} sections)`);
+        cardMessageId,
+        file,
+        bytes: staged.bytes,
+        sourcePath: staged.sourcePath,
+      });
     } catch (error) {
       // Anything unexpected still leaves a fixed code behind instead of a run
       // that looks like it is extracting forever.
       logLine('error', `m1 extraction failed: ${error?.message ?? FALLBACK_ERROR[kind]}`);
       await failRun({ runId, kind, file, errorCode: FALLBACK_ERROR[kind], cardMessageId });
     }
+  }
+
+  async function executeAnalyze({ runId, cardMessageId, file, bytes, sourcePath }) {
+    const kind = 'analyze';
+    const analyzeDir = join(m1.paths.dir, runId, 'analyze');
+    const analyzed = await bridge.analyzeDocument({
+      input: sourcePath,
+      outputDir: analyzeDir,
+      allowModel: true,
+    });
+    if (!analyzed.ok) {
+      await failRun({
+        runId, kind, file: { ...file, fileSize: bytes }, errorCode: analyzed.code, cardMessageId,
+      });
+      return;
+    }
+
+    let runJson;
+    let analysis;
+    try {
+      runJson = JSON.parse(readFileSync(join(analyzeDir, 'run.json'), 'utf8'));
+      analysis = JSON.parse(readFileSync(join(analyzeDir, 'analysis.json'), 'utf8'));
+    } catch {
+      await failRun({
+        runId, kind, file: { ...file, fileSize: bytes }, errorCode: 'M1_OUTPUT_INVALID', cardMessageId,
+      });
+      return;
+    }
+
+    if (runJson?.status === 'BLOCKED') {
+      const code = safeCode(runJson.category) || FALLBACK_ERROR[kind];
+      await failRun({
+        runId, kind, file: { ...file, fileSize: bytes }, errorCode: code, cardMessageId,
+      });
+      return;
+    }
+    if (typeof analysis?.analysis_id !== 'string' || !Array.isArray(analysis.cases)) {
+      await failRun({
+        runId, kind, file: { ...file, fileSize: bytes }, errorCode: 'M1_OUTPUT_INVALID', cardMessageId,
+      });
+      return;
+    }
+
+    store.writeArtifact(runId, 'analysis', analysis);
+    const counts = runJson?.counts ?? {
+      requirements: Array.isArray(analysis.requirements) ? analysis.requirements.length : 0,
+      risks: Array.isArray(analysis.risks) ? analysis.risks.length : 0,
+      testpoints: Array.isArray(analysis.testpoints) ? analysis.testpoints.length : 0,
+      cases: analysis.cases.length,
+      questions: Array.isArray(analysis.questions) ? analysis.questions.length : 0,
+      gaps: Array.isArray(analysis.gaps) ? analysis.gaps.length : 0,
+    };
+
+    store.update(runId, (record) => {
+      record.status = 'drafted';
+      record.analysisId = analysis.analysis_id;
+      record.counts = counts;
+      record.file = { fileName: file.fileName, bytes };
+    });
+    const docState = await ensureDoc(runId);
+    const latest = store.get(runId);
+    await refreshCard(cardMessageId, buildAnalysisCard({
+      status: 'drafted',
+      file: { fileName: file.fileName, bytes },
+      summary: { counts },
+      runId,
+      revision: latest.revision,
+      docUrl: docState?.status === 'ready' ? docState.url : '',
+      tapdReady: tapdReadyFor(latest, analysis),
+    }));
+    logLine('info', `m1 run ${runId} drafted (${counts.cases} cases)`);
   }
 
   async function analyzeDocument({ message, file, actor }) {
@@ -304,73 +393,14 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
         return;
       }
 
-      const analyzeDir = join(m1.paths.dir, runId, 'analyze');
-      const analyzed = await bridge.analyzeDocument({
-        input: staged.sourcePath,
-        outputDir: analyzeDir,
-        allowModel: true,
-      });
-      if (!analyzed.ok) {
-        await failRun({
-          runId, kind, file: { ...file, fileSize: staged.bytes }, errorCode: analyzed.code, cardMessageId,
-        });
-        return;
-      }
-
-      let runJson;
-      let analysis;
-      try {
-        runJson = JSON.parse(readFileSync(join(analyzeDir, 'run.json'), 'utf8'));
-        analysis = JSON.parse(readFileSync(join(analyzeDir, 'analysis.json'), 'utf8'));
-      } catch {
-        await failRun({
-          runId, kind, file: { ...file, fileSize: staged.bytes }, errorCode: 'M1_OUTPUT_INVALID', cardMessageId,
-        });
-        return;
-      }
-
-      if (runJson?.status === 'BLOCKED') {
-        const code = safeCode(runJson.category) || FALLBACK_ERROR[kind];
-        await failRun({
-          runId, kind, file: { ...file, fileSize: staged.bytes }, errorCode: code, cardMessageId,
-        });
-        return;
-      }
-      if (typeof analysis?.analysis_id !== 'string' || !Array.isArray(analysis.cases)) {
-        await failRun({
-          runId, kind, file: { ...file, fileSize: staged.bytes }, errorCode: 'M1_OUTPUT_INVALID', cardMessageId,
-        });
-        return;
-      }
-
-      store.writeArtifact(runId, 'analysis', analysis);
-      const counts = runJson?.counts ?? {
-        requirements: Array.isArray(analysis.requirements) ? analysis.requirements.length : 0,
-        risks: Array.isArray(analysis.risks) ? analysis.risks.length : 0,
-        testpoints: Array.isArray(analysis.testpoints) ? analysis.testpoints.length : 0,
-        cases: analysis.cases.length,
-        questions: Array.isArray(analysis.questions) ? analysis.questions.length : 0,
-        gaps: Array.isArray(analysis.gaps) ? analysis.gaps.length : 0,
-      };
-
-      store.update(runId, (record) => {
-        record.status = 'drafted';
-        record.analysisId = analysis.analysis_id;
-        record.counts = counts;
-        record.file = { fileName: file.fileName, bytes: staged.bytes };
-      });
-      const docState = await ensureDoc(runId);
-      const latest = store.get(runId);
-      await refreshCard(cardMessageId, buildAnalysisCard({
-        status: 'drafted',
-        file: { fileName: file.fileName, bytes: staged.bytes },
-        summary: { counts },
+      if (await duplicateFile({ message, runId, cardMessageId, file, staged })) return;
+      await executeAnalyze({
         runId,
-        revision: latest.revision,
-        docUrl: docState?.status === 'ready' ? docState.url : '',
-        tapdReady: tapdReadyFor(latest, analysis),
-      }));
-      logLine('info', `m1 run ${runId} drafted (${counts.cases} cases)`);
+        cardMessageId,
+        file,
+        bytes: staged.bytes,
+        sourcePath: staged.sourcePath,
+      });
     } catch (error) {
       logLine('error', `m1 analysis failed: ${error?.message ?? FALLBACK_ERROR[kind]}`);
       await failRun({ runId, kind, file, errorCode: FALLBACK_ERROR[kind], cardMessageId });
@@ -1044,6 +1074,151 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     }));
   }
 
+  function activeWindow(actor) {
+    const entry = pending.get(actor);
+    if (entry === undefined) return undefined;
+    if (clock() > entry.expiresAt) {
+      pending.delete(actor);
+      return undefined;
+    }
+    return entry;
+  }
+
+  async function isAutoSender(actor) {
+    if (!autoEnabled) return false;
+    if (autoSenders.has(actor)) return true;
+    const names = [...autoSenders].filter((value) => !value.startsWith('ou_'));
+    if (names.length === 0) return false;
+    let name = senderNames.get(actor);
+    if (name === undefined) {
+      try {
+        name = typeof lark.getSenderName === 'function' ? await lark.getSenderName(actor) : '';
+      } catch {
+        name = '';
+      }
+      senderNames.set(actor, name);
+    }
+    return names.includes(String(name).trim());
+  }
+
+  function titleOf(markdown) {
+    const match = /^#\s+(.+)$/m.exec(String(markdown ?? ''));
+    return match ? match[1].trim().slice(0, 80) : '';
+  }
+
+  const FAILED_STATUSES = new Set(['extract_failed', 'analysis_failed']);
+
+  function fileHash(path) {
+    try {
+      return createHash('sha256').update(readFileSync(path)).digest('hex');
+    } catch {
+      return '';
+    }
+  }
+
+  function findDuplicateFile(runId, hash) {
+    return store.list().find(
+      (run) => run.runId !== runId
+        && run?.source?.key === `sha256:${hash}`
+        && !FAILED_STATUSES.has(run.status),
+    );
+  }
+
+  function findReusableRun(key) {
+    return store.list().find(
+      (run) => run?.source?.key === key && !FAILED_STATUSES.has(run.status),
+    );
+  }
+
+  async function duplicateFile({ message, runId, cardMessageId, file, staged }) {
+    const hash = fileHash(staged.sourcePath);
+    if (hash === '') return false;
+    store.update(runId, (record) => {
+      record.source = { kind: 'file', key: `sha256:${hash}`, sha256: hash, fileName: file.fileName };
+    });
+    const existing = findDuplicateFile(runId, hash);
+    if (existing === undefined) return false;
+
+    store.update(runId, (record) => {
+      record.status = 'duplicate';
+      record.duplicateOf = existing.runId;
+    });
+    await refreshCard(cardMessageId, buildExtractCard({
+      status: 'duplicate',
+      file: { fileName: file.fileName, bytes: staged.bytes },
+      runId,
+    }));
+    const url = existing.doc?.url ?? existing.ledger?.url ?? '';
+    await notify(message.message_id, url !== ''
+      ? `该文件已分析过：${url}`
+      : `该文件已分析过（分析编号 ${existing.analysisId ?? existing.runId}）。`);
+    return true;
+  }
+
+  async function analyzeLink({ message, link, actor }) {
+    const kind = 'analyze';
+    let fetched;
+    try {
+      fetched = await lark.fetchDocument({ doc: link.url });
+    } catch (error) {
+      logLine('warn', `m1 doc fetch failed: ${error?.message ?? 'M1_DOC_FETCH_FAILED'}`);
+      await notify(message.message_id, 'M1_DOC_FETCH_FAILED');
+      return;
+    }
+    const content = String(fetched?.content ?? '');
+    if (content.trim() === '') {
+      await notify(message.message_id, 'M1_DOC_EMPTY');
+      return;
+    }
+    const bytes = Buffer.byteLength(content, 'utf8');
+    if (bytes > maxBytes) {
+      await notify(message.message_id, 'M1_DOC_TOO_LARGE');
+      return;
+    }
+
+    const revisionId = Number.isInteger(fetched?.revisionId) ? fetched.revisionId : 0;
+    const key = `${link.token}:${revisionId}`;
+    const existing = findReusableRun(key);
+    if (existing !== undefined) {
+      const url = existing.doc?.url ?? existing.ledger?.url ?? '';
+      await notify(message.message_id, url !== ''
+        ? `该文档已分析过：${url}`
+        : `该文档已分析过（分析编号 ${existing.analysisId ?? existing.runId}）。`);
+      return;
+    }
+
+    const fileName = titleOf(content) || `飞书文档 ${link.token.slice(-8)}`;
+    const file = { fileName, fileSize: bytes };
+    const { run, cardMessageId } = await beginRun({ message, file, actor, kind });
+    const runId = run.runId;
+
+    try {
+      store.update(runId, (record) => {
+        record.source = {
+          kind: 'link',
+          key,
+          docToken: link.token,
+          revisionId,
+          host: link.host,
+          fileName,
+        };
+      });
+      const sourceDir = join(m1.paths.dir, runId, 'source');
+      mkdirSync(sourceDir, { recursive: true });
+      const sourcePath = join(sourceDir, 'document.md');
+      writeFileSync(sourcePath, content);
+
+      if (!modelAllowed) {
+        await executeExtract({ runId, cardMessageId, file, bytes, sourcePath });
+        return;
+      }
+      await executeAnalyze({ runId, cardMessageId, file, bytes, sourcePath });
+    } catch (error) {
+      logLine('error', `m1 link analysis failed: ${error?.message ?? FALLBACK_ERROR[kind]}`);
+      await failRun({ runId, kind, file, errorCode: FALLBACK_ERROR[kind], cardMessageId });
+    }
+  }
+
   async function handleMessage(message) {
     if (!enabled) return false;
     if (message?.sender?.sender_type === 'app') return false;
@@ -1067,31 +1242,52 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       return true;
     }
 
+    const links = extractDocLinks(extractPlainText(message), documentHosts);
+    if (links.length > 0) {
+      const window = activeWindow(actor);
+      const addressed = hasTrigger(message, config?.triggerKeyword);
+      const auto = window === undefined ? await isAutoSender(actor) : false;
+      if (window === undefined && !addressed && !auto) return false;
+      if (addressed && window === undefined && !auto && !allowed.has(actor)) {
+        await notify(message.message_id, NOTICES.forbidden);
+        return true;
+      }
+      if (window !== undefined) pending.delete(actor);
+      if (links.length > 1) {
+        await notify(message.message_id, NOTICES.multipleLinks);
+        return true;
+      }
+      const started = slot.tryStart('m1-link', () => analyzeLink({ message, link: links[0], actor }));
+      if (!started.accepted) {
+        await notify(message.message_id, NOTICES.busy);
+        return true;
+      }
+      track(() => started.done);
+      return true;
+    }
+
     const file = extractFileAttachment(message);
     if (file === null) return false;
-    if (!allowed.has(actor)) return false;
+    const entry = activeWindow(actor);
+    const passive = entry === undefined ? await isAutoSender(actor) : false;
+    if (entry === undefined && !passive) return false;
+    if (!allowed.has(actor) && !passive) return false;
+    if (entry !== undefined) pending.delete(actor);
 
-    const entry = pending.get(actor);
-    if (entry === undefined) return false;
-    if (clock() > entry.expiresAt) {
-      pending.delete(actor);
-      return false;
-    }
-    pending.delete(actor);
-
+    const mode = entry !== undefined ? entry.mode : (modelAllowed ? 'analyze' : 'extract');
     if (!allowedDocument(file.fileName)) {
-      pending.set(actor, { expiresAt: clock() + PENDING_TTL_MS, mode: entry.mode });
+      if (entry !== undefined) pending.set(actor, { expiresAt: clock() + PENDING_TTL_MS, mode: entry.mode });
       await notify(message.message_id, NOTICES.badType);
       return true;
     }
     if (file.fileSize > maxBytes) {
-      pending.set(actor, { expiresAt: clock() + PENDING_TTL_MS, mode: entry.mode });
+      if (entry !== undefined) pending.set(actor, { expiresAt: clock() + PENDING_TTL_MS, mode: entry.mode });
       await notify(message.message_id, NOTICES.tooLarge);
       return true;
     }
 
-    const owner = entry.mode === 'analyze' ? 'm1-analyze' : 'm1-extract';
-    const work = entry.mode === 'analyze'
+    const owner = mode === 'analyze' ? 'm1-analyze' : 'm1-extract';
+    const work = mode === 'analyze'
       ? () => analyzeDocument({ message, file, actor })
       : () => extractDocument({ message, file, actor });
     const started = slot.tryStart(owner, work);

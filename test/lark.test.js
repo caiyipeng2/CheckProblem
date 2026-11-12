@@ -536,3 +536,33 @@ test('document writes are suppressed under dryRun', async () => {
   assert.deepEqual(await dry.updateDocument({ doc: 'd', content: 'c' }), { documentId: 'd' });
   assert.equal(calls.length, 0);
 });
+
+test('fetchDocument reads markdown and strips the fragment wrapper', async () => {
+  const { calls, run } = capture(() => envelope({
+    document: {
+      document_id: 'docx_1',
+      revision_id: 7,
+      content: '<fragment mode="full"># 需求\n\n正文</fragment>',
+    },
+  }));
+
+  const doc = await createLark({ run }).fetchDocument({ doc: 'https://x.feishu.cn/docx/docx_1' });
+
+  assert.deepEqual(doc, { documentId: 'docx_1', revisionId: 7, content: '# 需求\n\n正文' });
+  const { args } = calls[0];
+  assert.deepEqual(args.slice(0, 2), ['docs', '+fetch']);
+  assert.equal(flag(args, '--doc'), 'https://x.feishu.cn/docx/docx_1');
+  assert.equal(flag(args, '--doc-format'), 'markdown');
+  assert.equal(flag(args, '--scope'), 'full');
+});
+
+test('fetchDocument can request the XML structure', async () => {
+  const { calls, run } = capture(() => envelope({
+    document: { document_id: 'docx_1', revision_id: 8, content: '<fragment><p>x</p></fragment>' },
+  }));
+
+  const doc = await createLark({ run }).fetchDocument({ doc: 'docx_1', format: 'xml' });
+
+  assert.equal(doc.content, '<p>x</p>');
+  assert.equal(flag(calls[0].args, '--doc-format'), 'xml');
+});

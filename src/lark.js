@@ -258,6 +258,20 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
       };
     },
 
+    async fetchDocument({ doc, format = 'markdown' }) {
+      if (typeof doc !== 'string' || doc.trim() === '') throw new LarkError('invalid document');
+      const docFormat = format === 'xml' ? 'xml' : 'markdown';
+      const data = await call(['docs', '+fetch', '--doc', doc.trim(), '--doc-format', docFormat, '--scope', 'full']);
+      const document = data?.document ?? {};
+      const raw = typeof document.content === 'string' ? document.content : '';
+      const content = raw.replace(/^<fragment[^>]*>/, '').replace(/<\/fragment>\s*$/, '');
+      return {
+        documentId: typeof document.document_id === 'string' ? document.document_id : '',
+        revisionId: Number.isInteger(document.revision_id) ? document.revision_id : 0,
+        content,
+      };
+    },
+
     async searchDocuments({ query, pageSize = 10 }) {
       const text = typeof query === 'string' ? query.trim() : '';
       if (text === '') return [];

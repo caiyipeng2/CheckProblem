@@ -8,12 +8,14 @@ const LABELS = {
   extracting: '抽取中',
   extracted: '抽取完成',
   extract_failed: '抽取失败',
+  duplicate: '重复文档',
 };
 
 const TEMPLATES = {
   extracting: 'blue',
   extracted: 'green',
   extract_failed: 'red',
+  duplicate: 'grey',
 };
 
 const plain = (content) => ({ tag: 'plain_text', content });
@@ -77,6 +79,8 @@ export function buildExtractCard({ status, file = {}, summary = null, errorCode 
     if (summary.sourceId) elements.push(div(`来源：${clip(summary.sourceId, 80)}`));
     elements.push(div(`模型访问：${summary.modelAccess === true ? '是' : '否'}（本步不调用模型）`));
     elements.push(div('抽取完成。下一步将接入模型分析与用例审核。'));
+  } else if (status === 'duplicate') {
+    elements.push(div('该文件与已有分析相同，已复用旧结果，没有重复调用模型。'));
   } else if (status === 'extract_failed') {
     elements.push(div(`错误码：${clip(errorCode, 60) || 'M1_EXTRACT_FAILED'}`));
     elements.push(div('请重新发送文件；如再次失败请联系管理员。'));

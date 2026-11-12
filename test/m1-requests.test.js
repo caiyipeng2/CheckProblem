@@ -116,6 +116,10 @@ function makeHarness(t, {
       larkCalls.push({ op: 'updateCard', messageId, card });
       return { messageId };
     },
+    async fetchDocument({ doc }) {
+      larkCalls.push({ op: 'fetch', doc });
+      return { documentId: 'docx_1', revisionId: 7, content: '# 需求\n\n正文' };
+    },
     async downloadFile({ messageId, fileKey, outputPath }) {
       larkCalls.push({ op: 'downloadFile', messageId, fileKey, outputPath });
       mkdirSync(dirname(outputPath), { recursive: true });
@@ -956,4 +960,140 @@ test('openWindow lets the next file start an analysis without a command', async 
   assert.equal(run.kind, 'analyze');
   assert.equal(run.status, 'drafted');
   assert.deepEqual(h.bridgeCalls.map((call) => call.op), ['analyze']);
+});
+
+const LINK = 'https://hellowd.feishu.cn/docx/OCgddiDEfo9jojxG5v1cMsh5n1w';
+const LINK_M1 = { model: { allow: true }, documentHosts: ['hellowd.feishu.cn'] };
+
+test('an addressed link from an allowed sender runs the M1 analysis', async (t) => {
+  const h = makeHarness(t, { m1Overrides: LINK_M1 });
+
+  assert.equal(await h.requests.handleMessage(textMessage('om_1', `蔡龙 看下 ${LINK}`)), true);
+  await h.requests.whenIdle();
+
+  const [run] = h.store.list();
+  assert.equal(run.status, 'drafted');
+  assert.equal(run.source.key, 'OCgddiDEfo9jojxG5v1cMsh5n1w:7');
+  const analyze = h.bridgeCalls.find((call) => call.op === 'analyze');
+  assert.equal(analyze.input, join(h.dir, 'state', 'm1', run.runId, 'source', 'document.md'));
+  assert.match(JSON.stringify(lastCard(h.larkCalls)), /草稿完成/);
+});
+
+test('a planner on the auto list triggers without being addressed', async (t) => {
+  const h = makeHarness(t, {
+    m1Overrides: { ...LINK_M1, auto: { enabled: true, senders: ['南柯'] } },
+    larkOverrides: { async getSenderName() { return '南柯'; } },
+  });
+
+  assert.equal(await h.requests.handleMessage(textMessage('om_1', `需求文档 ${LINK}`, 'ou_planner')), true);
+  await h.requests.whenIdle();
+
+  assert.equal(h.store.list()[0].status, 'drafted');
+});
+
+test('an auto-listed planner can also upload a file without a command', async (t) => {
+  const h = makeHarness(t, {
+    m1Overrides: { ...LINK_M1, auto: { enabled: true, senders: ['南柯'] } },
+    larkOverrides: { async getSenderName() { return '南柯'; } },
+  });
+
+  assert.equal(await h.requests.handleMessage(fileMessage('om_1', '需求.docx', { sender: 'ou_planner' })), true);
+  await h.requests.whenIdle();
+
+  assert.equal(h.store.list()[0].status, 'drafted');
+});
+
+test('an addressed link from a stranger is refused before fetching', async (t) => {
+  const h = makeHarness(t, { m1Overrides: LINK_M1 });
+
+  assert.equal(await h.requests.handleMessage(textMessage('om_1', `蔡龙 看下 ${LINK}`, 'ou_stranger')), true);
+
+  assert.equal(h.store.list().length, 0);
+  assert.equal(h.larkCalls.some((call) => call.op === 'fetch'), false);
+  assert.match(ops(h.larkCalls, 'reply')[0].text, /权限/);
+});
+
+test('multiple links are refused instead of picking one', async (t) => {
+  const h = makeHarness(t, { m1Overrides: LINK_M1 });
+  const text = `蔡龙 ${LINK} ${LINK.replace('OCgddiDEfo9jojxG5v1cMsh5n1w', 'AAAAdiDEfo9jojxG5v1cMsh5n1w')}`;
+
+  assert.equal(await h.requests.handleMessage(textMessage('om_1', text)), true);
+
+  assert.equal(h.store.list().length, 0);
+  assert.equal(h.larkCalls.some((call) => call.op === 'fetch'), false);
+  assert.match(ops(h.larkCalls, 'reply')[0].text, /一次只处理一个/);
+});
+
+test('the same revision is reused but a new revision reruns', async (t) => {
+  let revision = 7;
+  const h = makeHarness(t, {
+    m1Overrides: LINK_M1,
+    larkOverrides: {
+      async fetchDocument() {
+        return { documentId: 'docx_1', revisionId: revision, content: '# 需求\n\n正文' };
+      },
+    },
+  });
+
+  await h.requests.handleMessage(textMessage('om_1', `蔡龙 ${LINK}`));
+  await h.requests.whenIdle();
+  assert.equal(h.bridgeCalls.filter((call) => call.op === 'analyze').length, 1);
+
+  await h.requests.handleMessage(textMessage('om_2', `蔡龙 ${LINK}`));
+  await h.requests.whenIdle();
+  assert.equal(h.bridgeCalls.filter((call) => call.op === 'analyze').length, 1);
+  assert.match(ops(h.larkCalls, 'reply').at(-1).text, /已分析过/);
+
+  revision = 8;
+  await h.requests.handleMessage(textMessage('om_3', `蔡龙 ${LINK}`));
+  await h.requests.whenIdle();
+  assert.equal(h.bridgeCalls.filter((call) => call.op === 'analyze').length, 2);
+  assert.equal(h.store.list().length, 2);
+});
+
+test('a document window accepts a link without another command', async (t) => {
+  const h = makeHarness(t, { m1Overrides: LINK_M1 });
+  h.requests.openWindow('ou_stranger');
+
+  assert.equal(await h.requests.handleMessage(textMessage('om_1', `看下 ${LINK}`, 'ou_stranger')), true);
+  await h.requests.whenIdle();
+
+  assert.equal(h.store.list()[0].status, 'drafted');
+});
+
+test('a fetch failure is reported with a fixed code and creates no run', async (t) => {
+  const h = makeHarness(t, {
+    m1Overrides: LINK_M1,
+    larkOverrides: {
+      async fetchDocument() {
+        throw new Error('token=secret');
+      },
+    },
+  });
+
+  assert.equal(await h.requests.handleMessage(textMessage('om_1', `蔡龙 ${LINK}`)), true);
+  await h.requests.whenIdle();
+
+  assert.equal(h.store.list().length, 0);
+  assert.equal(ops(h.larkCalls, 'reply').at(-1).text, 'M1_DOC_FETCH_FAILED');
+  assert.equal(ops(h.larkCalls, 'reply').at(-1).text.includes('secret'), false);
+});
+
+test('the same file content is analyzed once', async (t) => {
+  const h = makeHarness(t, { m1Overrides: { model: { allow: true } } });
+
+  h.requests.openWindow('ou_sender');
+  await h.requests.handleMessage(fileMessage('om_1', '需求.docx'));
+  await h.requests.whenIdle();
+
+  h.requests.openWindow('ou_sender');
+  await h.requests.handleMessage(fileMessage('om_2', '需求副本.docx'));
+  await h.requests.whenIdle();
+
+  assert.equal(h.bridgeCalls.filter((call) => call.op === 'analyze').length, 1);
+  const runs = h.store.list();
+  assert.equal(runs.length, 2);
+  assert.equal(runs.find((run) => run.messageId === 'om_2').status, 'duplicate');
+  assert.match(ops(h.larkCalls, 'reply').at(-1).text, /已分析过/);
+  assert.match(JSON.stringify(lastCard(h.larkCalls)), /重复文档/);
 });

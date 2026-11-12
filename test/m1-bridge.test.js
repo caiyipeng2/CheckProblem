@@ -246,3 +246,19 @@ test('extractAsset maps timeout and unreadable output to fixed codes', async () 
     { ok: false, code: 'M1_OUTPUT_UNREADABLE' },
   );
 });
+
+test('describeMedia calls the M1 media command with the configured provider', async () => {
+  const out = outputFile('media');
+  const { bridge, calls } = harness({ files: { [out]: '{"summary":"s","scenes":[]}' } });
+
+  const result = await bridge.describeMedia({ frames: 'C:/frames', output: out });
+
+  assert.deepEqual(result, { ok: true, json: { summary: 's', scenes: [] } });
+  assert.deepEqual(argsOf(calls[0]).slice(2), [
+    'describe-media',
+    '--frames', 'C:/frames',
+    '--output', out,
+    '--provider-config', PYTHON.providerConfig,
+    '--allow-model',
+  ]);
+});

@@ -135,6 +135,16 @@ export function createM1Bridge({ python, log, runImpl = run, readFile = readFile
       return withOutput('report-m1-gaps', args, out, python.timeoutMs, [0, 2]);
     },
 
+    describeMedia({ frames, output }) {
+      const out = required(output, 'output');
+      return withOutput('describe-media', [
+        '--frames', required(frames, 'frames'),
+        '--output', out,
+        '--provider-config', required(python.providerConfig, 'providerConfig'),
+        '--allow-model',
+      ], out, python.timeoutMs);
+    },
+
     async extractAsset({ script, file, kind, output }) {
       const command = required(script, 'script');
       const out = required(output, 'output');

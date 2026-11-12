@@ -69,7 +69,7 @@ function fileMessage(id, fileName, { sender = 'ou_sender', fileSize = 2048 } = {
 
 function makeHarness(t, {
   bridgeResult, bridgeGate, analyzeResult, analyzeRun = ANALYSIS_RUN, analyzeAnalysis = ANALYSIS,
-  m1Overrides = {}, larkOverrides = {}, docClient = null, tapdCases = null, withTapd = false,
+  m1Overrides = {}, larkOverrides = {}, docClient = null, tapdCases = null, withTapd = false, videoFrames = null,
 } = {}) {
   const dir = tmpDir(t);
   const m1 = {
@@ -161,6 +161,10 @@ function makeHarness(t, {
       writeFileSync(join(outputDir, 'source.json'), JSON.stringify(SOURCE));
       return bridgeResult ?? { ok: true };
     },
+    async describeMedia({ frames, output }) {
+      bridgeCalls.push({ op: 'describeMedia', frames, output });
+      return { ok: true, json: { summary: '视频演示升级', scenes: [{ frame: 1, description: '点击升级' }], uncertain: [] } };
+    },
     async extractAsset({ script, file, kind, output }) {
       bridgeCalls.push({ op: 'asset', script, file, kind, output });
       if (kind === 'xlsx') {
@@ -226,6 +230,7 @@ function makeHarness(t, {
     slot,
     doc: docClient,
     tapdCases,
+    videoFrames: videoFrames ?? undefined,
     clock: () => now,
     log: null,
   });
@@ -1177,7 +1182,6 @@ test('link attachments are downloaded and extracted into the supplement', async 
     '<source name="配置.xlsx" mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" size="10" token="file_x"/>',
     '<source name="说明.pdf" mime="application/pdf" size="10" token="file_p"/>',
     '<source name="详细.docx" mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document" size="10" token="file_d"/>',
-    '<figure><source name="演示.mp4" mime="video/mp4" size="10" token="file_v"/></figure>',
   ].join('');
   const h = makeHarness(t, {
     m1Overrides: LINK_M1,
@@ -1198,7 +1202,6 @@ test('link attachments are downloaded and extracted into the supplement', async 
   assert.match(doc, /金币/);
   assert.match(doc, /PDF 正文/);
   assert.match(doc, /附件正文/);
-  assert.match(doc, /视频 演示\.mp4：尚未生成画面描述/);
   assert.equal(h.bridgeCalls.filter((call) => call.op === 'asset').length, 2);
 });
 
@@ -1224,4 +1227,53 @@ test('an attachment download failure is listed as unread, not fatal', async (t) 
   assert.equal(run.status, 'drafted');
   const doc = readFileSync(join(h.dir, 'state', 'm1', run.runId, 'source', 'document.md'), 'utf8');
   assert.match(doc, /附件 配置\.xlsx：下载失败/);
+});
+
+test('videos are downloaded, framed and described into the supplement', async (t) => {
+  const xml = '<figure><source name="演示.mp4" mime="video/mp4" size="10" token="file_v"/></figure>';
+  const h = makeHarness(t, {
+    m1Overrides: LINK_M1,
+    videoFrames: async ({ input, outputDir }) => {
+      return { ok: true, frames: [join(outputDir, 'frame-1.png')] };
+    },
+    larkOverrides: {
+      async fetchDocument({ format = 'markdown' }) {
+        if (format === 'xml') return { documentId: 'docx_1', revisionId: 7, content: xml };
+        return { documentId: 'docx_1', revisionId: 7, content: '# 需求\n\n正文' };
+      },
+    },
+  });
+
+  await h.requests.handleMessage(textMessage('om_1', `蔡龙 ${LINK}`));
+  await h.requests.whenIdle();
+
+  const [run] = h.store.list();
+  const doc = readFileSync(join(h.dir, 'state', 'm1', run.runId, 'source', 'document.md'), 'utf8');
+  assert.match(doc, /视频：演示\.mp4/);
+  assert.match(doc, /视频演示升级/);
+  assert.match(doc, /点击升级/);
+  assert.equal(h.bridgeCalls.some((call) => call.op === 'describeMedia'), true);
+  assert.equal(h.larkCalls.some((call) => call.op === 'downloadDrive' && call.token === 'file_v'), true);
+});
+
+test('a frame extraction failure leaves the video in the unread list', async (t) => {
+  const xml = '<figure><source name="演示.mp4" mime="video/mp4" size="10" token="file_v"/></figure>';
+  const h = makeHarness(t, {
+    m1Overrides: LINK_M1,
+    videoFrames: async () => ({ ok: false, code: 'M1_VIDEO_FRAME_FAILED' }),
+    larkOverrides: {
+      async fetchDocument({ format = 'markdown' }) {
+        if (format === 'xml') return { documentId: 'docx_1', revisionId: 7, content: xml };
+        return { documentId: 'docx_1', revisionId: 7, content: '# 需求\n\n正文' };
+      },
+    },
+  });
+
+  await h.requests.handleMessage(textMessage('om_1', `蔡龙 ${LINK}`));
+  await h.requests.whenIdle();
+
+  const [run] = h.store.list();
+  const doc = readFileSync(join(h.dir, 'state', 'm1', run.runId, 'source', 'document.md'), 'utf8');
+  assert.match(doc, /视频 演示\.mp4：抽帧失败/);
+  assert.equal(h.bridgeCalls.some((call) => call.op === 'describeMedia'), false);
 });

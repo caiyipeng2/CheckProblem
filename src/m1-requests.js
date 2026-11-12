@@ -34,6 +34,7 @@ import {
 import { analysisDocTitle, renderAnalysisDoc } from './m1-doc.js';
 import { renderCasesCsv, renderReportMarkdown } from './m1-export.js';
 import { extractDocLinks } from './intent.js';
+import { extractVideoFrames } from './m1-video.js';
 import {
   collectWhiteboardTexts,
   composeDocument,
@@ -83,7 +84,7 @@ function safeCode(value) {
   return typeof value === 'string' && /^[A-Za-z0-9_]{1,80}$/.test(value) ? value : '';
 }
 
-export function createM1Requests({ config, store, bridge, lark, slot, doc = null, tapdCases = null, clock = () => Date.now(), log = null } = {}) {
+export function createM1Requests({ config, store, bridge, lark, slot, doc = null, tapdCases = null, videoFrames = extractVideoFrames, clock = () => Date.now(), log = null } = {}) {
   const m1 = config?.m1;
   const enabled = m1?.enabled === true
     && typeof store?.create === 'function'
@@ -1287,6 +1288,82 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     return { extracted, unresolved };
   }
 
+  async function extractVideos({ structure, assetsDir, limits }) {
+    const extracted = [];
+    const unresolved = [];
+    const list = Array.isArray(structure?.videos) ? structure.videos : [];
+    if (list.length === 0) return { extracted, unresolved };
+    if (typeof assetsDir !== 'string' || assetsDir === '') {
+      for (const item of list) unresolved.push(`视频 ${item.name || item.token}：未提取内容`);
+      return { extracted, unresolved };
+    }
+
+    mkdirSync(assetsDir, { recursive: true });
+    const maxBytes = limits.maxVideoBytes ?? 100 * 1024 * 1024;
+    const maxCount = limits.maxVideos ?? 2;
+    const framesPerVideo = limits.framesPerVideo ?? 6;
+
+    for (const item of list.slice(0, maxCount)) {
+      const name = item.name || item.token;
+      if (item.size > maxBytes) {
+        unresolved.push(`视频 ${name}：超过大小上限`);
+        continue;
+      }
+      const target = join(assetsDir, `${item.token}-${safeSourceName(item.name || item.token)}`);
+      try {
+        const saved = await lark.downloadDriveFile({ token: item.token, outputPath: target });
+        const actual = Number.isFinite(saved?.size) && saved.size > 0 ? saved.size : statSync(target).size;
+        if (actual > maxBytes) {
+          unresolved.push(`视频 ${name}：超过大小上限`);
+          continue;
+        }
+      } catch {
+        unresolved.push(`视频 ${name}：下载失败`);
+        continue;
+      }
+
+      const framesDir = join(assetsDir, `${item.token}-frames`);
+      const frames = await videoFrames({
+        ffmpeg: limits.ffmpeg ?? 'ffmpeg',
+        input: target,
+        outputDir: framesDir,
+        count: framesPerVideo,
+      });
+      if (!frames.ok) {
+        unresolved.push(`视频 ${name}：抽帧失败`);
+        continue;
+      }
+
+      const output = join(assetsDir, `${item.token}-media.json`);
+      let described;
+      try {
+        described = await bridge.describeMedia({ frames: framesDir, output });
+      } catch {
+        unresolved.push(`视频 ${name}：描述失败`);
+        continue;
+      }
+      if (!described.ok || typeof described.json?.summary !== 'string') {
+        unresolved.push(`视频 ${name}：${described.code ?? '描述失败'}`);
+        continue;
+      }
+
+      const json = described.json;
+      const scenes = (Array.isArray(json.scenes) ? json.scenes : [])
+        .map((scene) => `第${scene.frame}帧：${scene.description}`)
+        .join('\n');
+      const uncertain = (Array.isArray(json.uncertain) ? json.uncertain : [])
+        .map((line) => `- ${line}`)
+        .join('\n');
+      const description = [
+        json.summary.trim(),
+        scenes,
+        uncertain === '' ? '' : `不确定：\n${uncertain}`,
+      ].filter((part) => part !== '').join('\n\n');
+      extracted.push({ name, description });
+    }
+    return { extracted, unresolved };
+  }
+
   async function enrichLinkDocument({ primary, xml, mainToken, limits = {}, assetsDir }) {
     const structure = parseDocumentStructure(xml);
     const unresolved = [];
@@ -1348,9 +1425,9 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     const attachmentResult = await extractAttachments({ structure, assetsDir, limits });
     const attachments = attachmentResult.extracted;
     unresolved.push(...attachmentResult.unresolved);
-    const videos = structure.videos
-      .slice(0, limits.maxVideos ?? 2)
-      .map((item) => ({ name: item.name, token: item.token }));
+    const videoResult = await extractVideos({ structure, assetsDir, limits });
+    const videos = videoResult.extracted;
+    unresolved.push(...videoResult.unresolved);
 
     const supplement = renderSupplement({
       images: structure.images.slice(0, 50),

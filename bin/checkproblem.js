@@ -71,7 +71,13 @@ clearImages(config.paths.imagesDir);
 
 const state = loadState(config.paths.stateFile, Date.now());
 
-const lark = createLark({ run, dryRun: config.dryRun, log, botReplies: Boolean(config.projects) });
+const lark = createLark({
+  run,
+  dryRun: config.dryRun,
+  log,
+  botReplies: Boolean(config.projects),
+  cwd: config.root,
+});
 // TAPD is opt-in: a config without a `tapd` section leaves the client null and
 // the finished card exactly as it was before this feature.
 const tapd = config.tapd && Object.keys(config.tapd.workspaces).length

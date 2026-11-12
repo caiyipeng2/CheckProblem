@@ -9,7 +9,7 @@
 //   - the model is called only with an explicit `M1分析` and `model.allow`;
 //   - failures are stored as fixed codes, never as child or model text.
 
-import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import {
@@ -18,6 +18,8 @@ import {
   buildCaseListCard,
   buildCommentPromptCard,
   buildExtractCard,
+  buildGapCard,
+  buildHandoffCard,
   buildResultPromptCard,
 } from './m1-cards.js';
 import {
@@ -26,6 +28,7 @@ import {
   m1CommandOf,
   safeSourceName,
 } from './m1-input.js';
+import { renderCasesCsv, renderReportMarkdown } from './m1-export.js';
 import { parseResultReply } from './m1-result-input.js';
 import { extractPlainText } from './trigger.js';
 
@@ -47,9 +50,10 @@ const NOTICES = {
 
 const PROMPT_TTL_MS = 5 * 60 * 1000;
 const DECISION_ACTIONS = new Set(['approve', 'changes_requested', 'reject']);
-const NAV_ACTIONS = new Set(['list', 'detail']);
+const NAV_ACTIONS = new Set(['list', 'detail', 'summary']);
+const MANAGEMENT = new Set(['gaps', 'handoff', 'export']);
 const REVIEWABLE = new Set(['drafted', 'reviewing', 'result_recorded']);
-const ACTIONS = new Set([...DECISION_ACTIONS, ...NAV_ACTIONS, 'result']);
+const ACTIONS = new Set([...DECISION_ACTIONS, ...NAV_ACTIONS, ...MANAGEMENT, 'result']);
 const CASE_ACTIONS = new Set(['detail', 'approve', 'changes_requested', 'reject', 'result']);
 const DECISIONS = { approve: 'approved', changes_requested: 'changes_requested', reject: 'rejected' };
 const VALUE_KEYS = ['workflow', 'action', 'runId', 'caseId', 'page', 'revision'];
@@ -411,6 +415,16 @@ export function createM1Requests({ config, store, bridge, lark, slot, clock = ()
   }
 
   async function repaint(run, value) {
+    if (value.action === 'summary') {
+      await refreshCard(run.cardMessageId, buildAnalysisCard({
+        status: 'drafted',
+        file: run.file ?? {},
+        summary: { counts: run.counts ?? {} },
+        runId: run.runId,
+        revision: run.revision,
+      }));
+      return;
+    }
     const analysis = analysisOf(run.runId);
     if (analysis === undefined) return;
     const card = value.action === 'detail'
@@ -590,6 +604,114 @@ export function createM1Requests({ config, store, bridge, lark, slot, clock = ()
     return true;
   }
 
+  async function runGapReport(run) {
+    const analysis = analysisOf(run.runId);
+    if (analysis === undefined) return undefined;
+    const analysisPath = store.writeArtifact(run.runId, 'analysis', analysis);
+    const outputPath = join(m1.paths.dir, run.runId, 'gap-report.next.json');
+    const generated = await bridge.reportGaps({ input: analysisPath, output: outputPath });
+    if (!generated.ok) {
+      await refreshCard(run.cardMessageId, buildGapCard({
+        runId: run.runId, revision: run.revision, errorCode: generated.code,
+      }));
+      return undefined;
+    }
+    const report = generated.json;
+    store.writeArtifact(run.runId, 'gap-report', report);
+    try {
+      rmSync(outputPath, { force: true });
+    } catch {
+      // best effort
+    }
+    const reasons = Array.isArray(report?.blocked_reason) ? report.blocked_reason : [];
+    const latest = store.update(run.runId, (record) => {
+      record.gaps = { status: reasons.length ? 'BLOCKED' : 'PASS', reasons };
+    });
+    await refreshCard(latest.cardMessageId, buildGapCard({
+      gap: report, runId: latest.runId, revision: latest.revision,
+    }));
+    return report;
+  }
+
+  async function runHandoff(run) {
+    const analysis = analysisOf(run.runId);
+    if (analysis === undefined) return undefined;
+    const analysisPath = store.writeArtifact(run.runId, 'analysis', analysis);
+    const outputPath = join(m1.paths.dir, run.runId, 'handoff.next.json');
+    const promoted = await bridge.promoteM1({ input: analysisPath, output: outputPath });
+    if (!promoted.ok) {
+      await refreshCard(run.cardMessageId, buildHandoffCard({
+        runId: run.runId, revision: run.revision, errorCode: promoted.code,
+      }));
+      return undefined;
+    }
+    const handoff = promoted.json;
+    store.writeArtifact(run.runId, 'handoff', handoff);
+    try {
+      rmSync(outputPath, { force: true });
+    } catch {
+      // best effort
+    }
+    const latest = store.update(run.runId, (record) => {
+      record.handoff = {
+        status: handoff?.status === 'READY_FOR_M0_REVIEW' ? 'READY_FOR_M0_REVIEW' : 'BLOCKED',
+        unresolved: Array.isArray(handoff?.unresolved_bindings) ? handoff.unresolved_bindings : [],
+      };
+    });
+    await refreshCard(latest.cardMessageId, buildHandoffCard({
+      handoff, runId: latest.runId, revision: latest.revision,
+    }));
+    return handoff;
+  }
+
+  async function runExport(run) {
+    const analysis = analysisOf(run.runId);
+    if (analysis === undefined) return;
+    let gap;
+    let handoff;
+    try {
+      gap = store.readArtifact(run.runId, 'gap-report');
+    } catch {
+      gap = undefined;
+    }
+    try {
+      handoff = store.readArtifact(run.runId, 'handoff');
+    } catch {
+      handoff = undefined;
+    }
+    if (gap === undefined) gap = await runGapReport(run);
+    if (handoff === undefined) handoff = await runHandoff(run);
+
+    const exportDir = join(m1.paths.dir, run.runId, 'export');
+    mkdirSync(exportDir, { recursive: true });
+    const files = ['report.md', 'cases.csv', 'coverage.json', 'gap.json', 'handoff.json'];
+    writeFileSync(join(exportDir, 'report.md'), renderReportMarkdown({ run, analysis, gap, handoff }));
+    writeFileSync(join(exportDir, 'cases.csv'), renderCasesCsv(analysis));
+    writeFileSync(join(exportDir, 'coverage.json'), JSON.stringify(gap?.coverage_by_category ?? {}, null, 2));
+    writeFileSync(join(exportDir, 'gap.json'), JSON.stringify(gap ?? {}, null, 2));
+    writeFileSync(join(exportDir, 'handoff.json'), JSON.stringify(handoff ?? {}, null, 2));
+
+    let sent = 0;
+    for (const name of files) {
+      try {
+        await lark.sendFile({ chatId: run.chatId, filePath: join(exportDir, name) });
+        sent += 1;
+      } catch (error) {
+        logLine('warn', `m1 export ${name} failed: ${error?.message ?? 'M1_EXPORT_SEND'}`);
+      }
+    }
+    store.update(run.runId, (record) => {
+      record.exports = { dir: exportDir, files, sent, at: new Date(clock()).toISOString() };
+    });
+    await notify(run.messageId, `已导出 ${sent} 个文件：${files.join('、')}`);
+  }
+
+  function runManager(action, run) {
+    if (action === 'gaps') return runGapReport(run);
+    if (action === 'handoff') return runHandoff(run);
+    return runExport(run);
+  }
+
   async function handlePromptReply(message, actor) {
     let parent = '';
     if (typeof message?.parent_id === 'string' && message.parent_id !== '') parent = message.parent_id;
@@ -748,6 +870,23 @@ export function createM1Requests({ config, store, bridge, lark, slot, clock = ()
           return true;
         }
         track(() => askResult(run, value));
+        return true;
+      }
+      if (MANAGEMENT.has(value.action)) {
+        if (!reviewers.has(value.actorId) && run.initiator !== value.actorId) {
+          track(() => noticeFor(run, NOTICES.reviewerOnly));
+          return true;
+        }
+        if (!REVIEWABLE.has(run.status)) {
+          track(() => noticeFor(run, NOTICES.notReviewable));
+          return true;
+        }
+        const started = slot.tryStart(`m1-${value.action}`, () => runManager(value.action, run));
+        if (!started.accepted) {
+          track(() => noticeFor(run, NOTICES.busy));
+          return true;
+        }
+        track(() => started.done);
         return true;
       }
       return false;

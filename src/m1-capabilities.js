@@ -60,15 +60,15 @@ export const M1_CAPABILITIES = [
     id: 'report-gaps',
     command: 'report-m1-gaps',
     entry: '卡片 [缺口报告]',
-    actions: ['report_gaps', 'sync_tapd_defects'],
-    test: 'test/m1-bridge.test.js',
+    actions: ['gaps', 'export'],
+    test: 'test/m1-requests.test.js',
   },
   {
     id: 'promote-m0',
     command: 'promote-m1',
-    entry: '卡片 [M0交接] / M1绑定',
-    actions: ['promote', 'bind_handoff'],
-    test: 'test/m1-bridge.test.js',
+    entry: '卡片 [M0交接]',
+    actions: ['handoff'],
+    test: 'test/m1-requests.test.js',
   },
 ];
 

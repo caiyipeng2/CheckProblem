@@ -145,7 +145,12 @@ export function buildAnalysisCard({
   buttonSeq = 0;
   if (status === 'drafted') {
     elements.push(buttonRow([
-      actionButton('用例列表', { workflow: 'm1', action: 'list', runId, page: 0, revision }, { type: 'primary' }),
+      actionButton('用例列表', actionValue('list', { runId, revision }), { type: 'primary' }),
+      actionButton('缺口报告', actionValue('gaps', { runId, revision })),
+    ]));
+    elements.push(buttonRow([
+      actionButton('M0交接', actionValue('handoff', { runId, revision })),
+      actionButton('导出报告', actionValue('export', { runId, revision })),
     ]));
   }
 
@@ -266,6 +271,9 @@ export function buildCaseListCard({ analysis, runId, revision = 0, page = 0, pag
       }),
     ]));
   }
+  elements.push(buttonRow([
+    actionButton('分析摘要', actionValue('summary', { runId, revision })),
+  ]));
 
   return cardShell({
     title: 'M1 用例审核',
@@ -389,6 +397,99 @@ export function buildResultPromptCard({ analysis, runId, revision = 0, caseId, p
     subtitle: `待登记 · ${assertions.length} 条断言`,
     template: 'blue',
     summary: `M1 结果登记 · ${caseTitle(item)}`,
+    elements,
+  });
+}
+
+const GAP_REASONS = {
+  unreviewed_cases: '未审核用例',
+  unexecuted_cases: '未登记结果',
+  unconfirmed_defects: '未确认缺陷',
+  uncovered_testpoints: '未覆盖测试点',
+  requirements_without_testpoints: '需求缺少测试点',
+  risks_without_cases: '风险缺少用例',
+};
+
+function gapTotals(gap) {
+  const totals = { planned: 0, reviewed: 0, approved: 0, executed: 0 };
+  const categories = gap?.coverage_by_category;
+  if (!categories || typeof categories !== 'object') return totals;
+  for (const value of Object.values(categories)) {
+    if (!value || typeof value !== 'object') continue;
+    for (const key of Object.keys(totals)) totals[key] += Number(value[key]) || 0;
+  }
+  return totals;
+}
+
+export function buildGapCard({ gap, runId, revision = 0, errorCode = '' } = {}) {
+  const reasons = Array.isArray(gap?.blocked_reason) ? gap.blocked_reason : [];
+  const blocked = reasons.length > 0;
+  const totals = gapTotals(gap);
+  const manual = gap?.manual_result_summary ?? {};
+  buttonSeq = 0;
+
+  const elements = [
+    div(`状态：${blocked ? 'BLOCKED' : 'PASS'}`),
+    div(`计划用例 ${totals.planned || Number(gap?.planned_cases) || 0} · 已审 ${totals.reviewed}`
+      + ` · 已通过 ${totals.approved} · 已执行 ${totals.executed}`),
+    div(`结果：通过 ${Number(manual.pass) || 0} · 失败 ${Number(manual.fail) || 0}`
+      + ` · 阻塞 ${Number(manual.blocked) || 0}`),
+  ];
+  if (blocked) {
+    elements.push(div(`阻塞原因：${reasons.map((reason) => GAP_REASONS[reason] ?? clip(reason, 40)).join('、')}`));
+  }
+  if (errorCode) elements.push(div(`上次生成失败：${clip(errorCode, 60)}`));
+  elements.push(buttonRow([
+    actionButton('分析摘要', actionValue('summary', { runId, revision })),
+    actionButton('重新生成', actionValue('gaps', { runId, revision })),
+  ]));
+  elements.push(buttonRow([
+    actionButton('导出报告', actionValue('export', { runId, revision }), { type: 'primary' }),
+    actionButton('返回列表', actionValue('list', { runId, revision })),
+  ]));
+
+  return cardShell({
+    title: 'M1 缺口报告',
+    subtitle: blocked ? `BLOCKED · ${reasons.length} 项原因` : 'PASS',
+    template: blocked ? 'orange' : 'green',
+    summary: `M1 缺口报告 · ${blocked ? 'BLOCKED' : 'PASS'}`,
+    elements,
+  });
+}
+
+const HANDOFF_LABELS = {
+  BLOCKED: '待补齐绑定',
+  READY_FOR_M0_REVIEW: '可进 M0 评审',
+};
+
+export function buildHandoffCard({ handoff, runId, revision = 0, errorCode = '' } = {}) {
+  const status = handoff?.status === 'READY_FOR_M0_REVIEW' ? 'READY_FOR_M0_REVIEW' : 'BLOCKED';
+  const unresolved = Array.isArray(handoff?.unresolved_bindings) ? handoff.unresolved_bindings : [];
+  buttonSeq = 0;
+
+  const elements = [
+    div(`状态：${HANDOFF_LABELS[status]}`),
+    div(`分析：${clip(handoff?.analysis_id, 80) || '未知'}`),
+  ];
+  if (unresolved.length) {
+    elements.push(div(`待补齐绑定：${unresolved.map((item) => clip(item, 40)).join('、')}`));
+  }
+  if (errorCode) elements.push(div(`上次生成失败：${clip(errorCode, 60)}`));
+  elements.push(div('机器人只生成交接信封，不执行 M0（不装包、不点设备、不截图）。'));
+  elements.push(buttonRow([
+    actionButton('分析摘要', actionValue('summary', { runId, revision })),
+    actionButton('重新生成', actionValue('handoff', { runId, revision })),
+  ]));
+  elements.push(buttonRow([
+    actionButton('导出报告', actionValue('export', { runId, revision }), { type: 'primary' }),
+    actionButton('返回列表', actionValue('list', { runId, revision })),
+  ]));
+
+  return cardShell({
+    title: 'M1 → M0 交接',
+    subtitle: HANDOFF_LABELS[status],
+    template: status === 'BLOCKED' ? 'orange' : 'green',
+    summary: `M1 → M0 交接 · ${HANDOFF_LABELS[status]}`,
     elements,
   });
 }

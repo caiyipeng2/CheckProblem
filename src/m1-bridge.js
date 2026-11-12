@@ -37,7 +37,7 @@ export function createM1Bridge({ python, log, runImpl = run, readFile = readFile
   if (!python || typeof python !== 'object') throw new Error('m1-bridge: python config is required');
   const env = { PYTHONPATH: pythonPath(python.packageRoot) };
 
-  async function invoke(command, args, timeoutMs) {
+  async function invoke(command, args, timeoutMs, okCodes = [0]) {
     const res = await runImpl(python.executable, ['-m', 'ai_test_agent', command, ...args], {
       cwd: python.packageRoot,
       env,
@@ -46,12 +46,17 @@ export function createM1Bridge({ python, log, runImpl = run, readFile = readFile
     log?.info?.(`m1-bridge: ${command} exit ${res.code}`);
     if (res.code === 124) return { ok: false, code: 'M1_TIMEOUT', exitCode: 124 };
     if (res.code === 127) return { ok: false, code: 'M1_SPAWN_FAILED', exitCode: 127 };
-    if (res.code !== 0) return { ok: false, code: 'M1_EXIT', exitCode: res.code };
-    return { ok: true };
+    if (!okCodes.includes(res.code)) return { ok: false, code: 'M1_EXIT', exitCode: res.code };
+    return { ok: true, exitCode: res.code };
   }
 
-  async function withOutput(command, args, output, timeoutMs) {
+  async function plain(command, args, timeoutMs) {
     const result = await invoke(command, args, timeoutMs);
+    return result.ok ? { ok: true } : result;
+  }
+
+  async function withOutput(command, args, output, timeoutMs, okCodes = [0]) {
+    const result = await invoke(command, args, timeoutMs, okCodes);
     if (!result.ok) return result;
     let raw;
     try {
@@ -60,7 +65,8 @@ export function createM1Bridge({ python, log, runImpl = run, readFile = readFile
       return { ok: false, code: 'M1_OUTPUT_UNREADABLE' };
     }
     try {
-      return { ok: true, json: JSON.parse(raw) };
+      const json = JSON.parse(raw);
+      return result.exitCode === 0 ? { ok: true, json } : { ok: true, json, exitCode: result.exitCode };
     } catch {
       return { ok: false, code: 'M1_OUTPUT_INVALID' };
     }
@@ -68,7 +74,7 @@ export function createM1Bridge({ python, log, runImpl = run, readFile = readFile
 
   return {
     extractDocument({ input, outputDir }) {
-      return invoke('extract-document-m1', [required(input, 'input'), '--output-dir', required(outputDir, 'outputDir')],
+      return plain('extract-document-m1', [required(input, 'input'), '--output-dir', required(outputDir, 'outputDir')],
         python.extractTimeoutMs);
     },
 
@@ -81,7 +87,7 @@ export function createM1Bridge({ python, log, runImpl = run, readFile = readFile
         required(python.providerConfig, 'providerConfig'),
         ...(allowModel === true ? ['--allow-model'] : []),
       ];
-      return invoke('analyze-document-m1', args, python.timeoutMs);
+      return plain('analyze-document-m1', args, python.timeoutMs);
     },
 
     analyzeRules({ input, output }) {
@@ -125,7 +131,8 @@ export function createM1Bridge({ python, log, runImpl = run, readFile = readFile
       const args = [required(input, 'input')];
       if (defects !== undefined) args.push('--defects', required(defects, 'defects'));
       args.push('--output', out);
-      return withOutput('report-m1-gaps', args, out, python.timeoutMs);
+      // The CLI exits 2 when the report is BLOCKED but still writes the JSON.
+      return withOutput('report-m1-gaps', args, out, python.timeoutMs, [0, 2]);
     },
 
     promoteM1({ input, output }) {

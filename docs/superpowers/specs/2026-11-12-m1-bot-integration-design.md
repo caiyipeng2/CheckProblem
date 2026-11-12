@@ -1,6 +1,6 @@
 # 蔡龙 × AI-Test-Agent M1 完整接入 — 设计文档
 
-日期：2026-11-12 ｜ 状态：方案已确认；第 1–3 步（配置/台账/桥、路由与抽取、分析/审核/结果登记）已实施并通过全量测试；TAPD 联动与文档留存待后续步骤
+日期：2026-11-12 ｜ 状态：方案已确认；第 1–4 步（配置/台账/桥、路由与抽取、分析/审核/结果登记、缺口/导出/handoff）已实施并通过全量测试；TAPD 联动与文档留存待后续步骤
 分支：`feat/m1-bot-integration`（worktree `.worktrees/m1-integration`）
 关联：`docs/superpowers/specs/2026-10-28-lark-code-agent-design.md`、`2026-10-29-tapd-bug-integration-design.md`、`2026-10-30-planning-document-story-decomposition-design.md`
 
@@ -279,9 +279,10 @@ any → handoff_blocked | handoff_ready（显式按钮，不自动）
 
 ### 6.8 M0 handoff
 
-- `[M0交接]` 调 `promote-m1`：缺绑定字段时导出 BLOCKED 信封；提供 `bindings` 与 `registry` 时生成 `READY_FOR_M0_REVIEW`。
+- `[M0交接]` 调 `promote-m1`：当前 CLI 不接收 bindings，因此首版只导出 BLOCKED 信封，并列出 `unresolved_bindings`。
+- `READY_FOR_M0_REVIEW` 与 `M1绑定` 命令待 CLI 暴露 `--bindings/--registry` 后再接入；在此之前不伪造绑定。
 - 机器人不执行 M0、不下载/安装包、不操作设备；handoff 只是 JSON 信封 + 摘要卡。
-- 绑定字段来自 `M1绑定` 命令的管理员提交，不经模型生成。
+- 绑定字段将来只来自 `M1绑定` 的管理员提交，不经模型生成。
 
 ## 7. TAPD 测试用例联动
 

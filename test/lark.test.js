@@ -431,3 +431,37 @@ test('downloadFile is suppressed under dryRun and refuses unsafe ids', async () 
   }
   assert.equal(calls.length, 0);
 });
+
+test('sendFile sends a path relative to the configured working directory', async () => {
+  const { calls, run } = capture(() => envelope({ message_id: 'om_file' }));
+  const lark = createLark({ run, cwd: 'C:/root' });
+
+  const res = await lark.sendFile({
+    chatId: 'oc_1',
+    filePath: 'C:/root/state/m1/run-1/export/report.md',
+  });
+
+  assert.deepEqual(res, { messageId: 'om_file' });
+  assert.equal(calls.length, 1);
+  const { args } = calls[0];
+  assert.deepEqual(args.slice(0, 4), ['im', '+messages-send', '--chat-id', 'oc_1']);
+  assert.equal(flag(args, '--file'), 'state/m1/run-1/export/report.md');
+});
+
+test('sendFile refuses paths outside the working directory and is silent under dryRun', async () => {
+  const { calls, run } = capture(() => envelope({ message_id: 'om_file' }));
+
+  await assert.rejects(
+    () => createLark({ run, cwd: 'C:/root' }).sendFile({ chatId: 'oc_1', filePath: 'D:/elsewhere/report.md' }),
+    LarkError,
+  );
+  await assert.rejects(
+    () => createLark({ run, cwd: 'C:/root' }).sendFile({ chatId: 'oc_1', filePath: 'C:/root/../secret.md' }),
+    LarkError,
+  );
+  assert.equal(calls.length, 0);
+
+  const dry = createLark({ run, cwd: 'C:/root', dryRun: true, log: { info() {}, warn() {} } });
+  assert.deepEqual(await dry.sendFile({ chatId: 'oc_1', filePath: 'C:/root/a.md' }), { messageId: '' });
+  assert.equal(calls.length, 0);
+});

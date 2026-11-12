@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CARD_MAX_BYTES, buildAnalysisCard, buildCaseDetailCard, buildCaseListCard,
-  buildCommentPromptCard, buildExtractCard, buildResultPromptCard,
+  buildCommentPromptCard, buildExtractCard, buildGapCard, buildHandoffCard, buildResultPromptCard,
 } from '../src/m1-cards.js';
 
 const SUMMARY = {
@@ -236,4 +236,50 @@ test('the result prompt lists assertion ids and the reply format', () => {
   assert.match(text, /PASS/);
   assert.match(text, /FAIL/);
   assert.match(text, /证据/);
+});
+
+test('the gap card lists blocking reasons with management buttons', () => {
+  const card = buildGapCard({
+    analysis: REVIEW_ANALYSIS,
+    gap: {
+      planned_cases: 3,
+      blocked_reason: ['unreviewed_cases', 'unexecuted_cases'],
+      coverage_by_category: {},
+      manual_result_summary: { recorded: 0, pass: 0, fail: 0, blocked: 0 },
+    },
+    runId: 'run-1',
+    revision: 6,
+  });
+  const text = JSON.stringify(card);
+
+  assert.match(text, /缺口报告/);
+  assert.match(text, /未审核用例/);
+  assert.match(text, /未登记结果/);
+  for (const action of ['summary', 'gaps', 'export', 'list']) {
+    assert.equal(text.includes(`"action":"${action}"`), true, action);
+  }
+});
+
+test('the handoff card shows unresolved bindings and never claims M0 ran', () => {
+  const card = buildHandoffCard({
+    handoff: {
+      status: 'BLOCKED',
+      analysis_id: 'analysis-1',
+      unresolved_bindings: ['build_id', 'device_alias'],
+    },
+    runId: 'run-1',
+    revision: 6,
+  });
+  const text = JSON.stringify(card);
+
+  assert.match(text, /待补齐绑定/);
+  assert.match(text, /build_id/);
+  assert.match(text, /device_alias/);
+  assert.match(text, /不执行 M0/);
+  assert.equal(text.includes('"action":"export"'), true);
+});
+
+test('the case list offers a way back to the analysis summary', () => {
+  const card = buildCaseListCard({ analysis: REVIEW_ANALYSIS, runId: 'run-1', revision: 2, page: 0 });
+  assert.equal(JSON.stringify(card).includes('"action":"summary"'), true);
 });

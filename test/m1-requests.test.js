@@ -103,6 +103,10 @@ function makeHarness(t, {
       larkCalls.push({ op: 'sendCard', chatId, card });
       return { messageId: 'om_card' };
     },
+    async sendFile({ chatId, filePath }) {
+      larkCalls.push({ op: 'sendFile', chatId, filePath });
+      return { messageId: 'om_file_sent' };
+    },
     async updateCard(messageId, card) {
       larkCalls.push({ op: 'updateCard', messageId, card });
       return { messageId };
@@ -153,6 +157,25 @@ function makeHarness(t, {
       data.result_history = [...(data.result_history ?? []), payload];
       writeFileSync(output, JSON.stringify(data));
       return { ok: true };
+    },
+    async reportGaps({ input, output }) {
+      const analysis = JSON.parse(readFileSync(input, 'utf8'));
+      const report = {
+        blocked_reason: ['unreviewed_cases'],
+        planned_cases: analysis.cases.length,
+        coverage_by_category: { normal: { planned: 1, reviewed: 0, approved: 0, executed: 0 } },
+        manual_result_summary: { recorded: 0, pass: 0, fail: 0, blocked: 0 },
+      };
+      bridgeCalls.push({ op: 'gaps', input, output });
+      writeFileSync(output, JSON.stringify(report));
+      return { ok: true, json: report };
+    },
+    async promoteM1({ input, output }) {
+      const analysis = JSON.parse(readFileSync(input, 'utf8'));
+      const handoff = { status: 'BLOCKED', analysis_id: analysis.analysis_id, unresolved_bindings: ['build_id'] };
+      bridgeCalls.push({ op: 'handoff', input, output });
+      writeFileSync(output, JSON.stringify(handoff));
+      return { ok: true, json: handoff };
     },
   };
   const slot = createWorkSlot();
@@ -610,4 +633,72 @@ test('a later review is still allowed after a result was recorded', async (t) =>
 
   assert.equal(h.bridgeCalls.some((call) => call.op === 'review'), true);
   assert.equal(h.store.get(run.runId).status, 'result_recorded');
+});
+
+test('the gap action stores a report and shows its blocking reasons', async (t) => {
+  const h = makeHarness(t);
+  const run = draftedRun(h);
+
+  assert.equal(h.requests.enqueue(cardEvent(run, 'gaps')), true);
+  await h.requests.whenIdle();
+
+  const gap = h.store.readArtifact(run.runId, 'gap-report');
+  assert.deepEqual(gap.blocked_reason, ['unreviewed_cases']);
+  assert.equal(h.store.get(run.runId).gaps.status, 'BLOCKED');
+  assert.match(JSON.stringify(lastCard(h.larkCalls)), /未审核用例/);
+});
+
+test('the handoff action stores a blocked envelope with unresolved bindings', async (t) => {
+  const h = makeHarness(t);
+  const run = draftedRun(h);
+
+  assert.equal(h.requests.enqueue(cardEvent(run, 'handoff')), true);
+  await h.requests.whenIdle();
+
+  const handoff = h.store.readArtifact(run.runId, 'handoff');
+  assert.equal(handoff.status, 'BLOCKED');
+  assert.deepEqual(handoff.unresolved_bindings, ['build_id']);
+  assert.match(JSON.stringify(lastCard(h.larkCalls)), /build_id/);
+});
+
+test('the export action writes five files, sends them and reports the count', async (t) => {
+  const h = makeHarness(t);
+  const run = draftedRun(h);
+
+  assert.equal(h.requests.enqueue(cardEvent(run, 'export')), true);
+  await h.requests.whenIdle();
+
+  const exportDir = join(h.dir, 'state', 'm1', run.runId, 'export');
+  for (const name of ['report.md', 'cases.csv', 'coverage.json', 'gap.json', 'handoff.json']) {
+    assert.equal(existsSync(join(exportDir, name)), true, name);
+  }
+  assert.equal(ops(h.larkCalls, 'sendFile').length, 5);
+  assert.match(ops(h.larkCalls, 'reply').at(-1).text, /已导出 5 个文件/);
+  assert.equal(h.store.get(run.runId).exports.files.length, 5);
+});
+
+test('only reviewers or the initiator can run gap/handoff/export', async (t) => {
+  const h = makeHarness(t);
+  const run = draftedRun(h);
+  const event = cardEvent(run, 'gaps');
+  event.operator_id = 'ou_stranger';
+
+  assert.equal(h.requests.enqueue(event), true);
+  await h.requests.whenIdle();
+
+  assert.equal(h.bridgeCalls.some((call) => call.op === 'gaps'), false);
+  assert.match(ops(h.larkCalls, 'reply').at(-1).text, /审核/);
+});
+
+test('the summary action repaints the analysis card from the ledger', async (t) => {
+  const h = makeHarness(t);
+  const run = draftedRun(h);
+
+  assert.equal(h.requests.enqueue(cardEvent(run, 'summary')), true);
+  await h.requests.whenIdle();
+
+  const text = JSON.stringify(lastCard(h.larkCalls));
+  assert.match(text, /草稿完成/);
+  assert.match(text, /用例 1/);
+  assert.equal(text.includes('"action":"gaps"'), true);
 });

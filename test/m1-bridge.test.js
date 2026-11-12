@@ -191,3 +191,25 @@ test('an unsafe case id is rejected before any process starts', async () => {
   );
   assert.equal(calls.length, 0);
 });
+
+test('reportGaps accepts the BLOCKED exit code and still returns the report', async () => {
+  const out = outputFile('gaps');
+  const report = { blocked_reason: ['unreviewed_cases'] };
+  const { bridge } = harness({
+    result: { code: 2, stdout: '', stderr: '' },
+    files: { [out]: JSON.stringify(report) },
+  });
+
+  const generated = await bridge.reportGaps({ input: 'analysis.json', output: out });
+
+  assert.deepEqual(generated, { ok: true, json: report, exitCode: 2 });
+});
+
+test('a nonzero exit without an output file is still a failure', async () => {
+  const { bridge } = harness({ result: { code: 2, stdout: '', stderr: '' } });
+
+  assert.deepEqual(
+    await bridge.reportGaps({ input: 'analysis.json', output: 'missing.json' }),
+    { ok: false, code: 'M1_OUTPUT_UNREADABLE' },
+  );
+});

@@ -6,6 +6,8 @@
 // that scope cannot be granted in our tenant. The raw `lark-cli api` escape
 // hatch uses scopes we already hold, so all message access goes through it.
 
+import { isAbsolute, relative } from 'node:path';
+
 const IDENTITY = ['--as', 'user', '--json'];
 const BOT_IDENTITY = ['--as', 'bot', '--json'];
 
@@ -48,7 +50,7 @@ function parseEnvelope(stdout) {
   return env.data ?? {};
 }
 
-export function createLark({ run, dryRun = false, log = null, botReplies = false }) {
+export function createLark({ run, dryRun = false, log = null, botReplies = false, cwd = null }) {
   // Reads always execute, even under dryRun, so `--dry-run` still exercises
   // real polling against Feishu.
   //
@@ -60,6 +62,7 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
   // a hung lark-cli cannot leave the poll tick pending forever.
   const call = async (args, stdin, identity = IDENTITY) => {
     const opts = stdin === undefined ? {} : { stdin };
+    if (cwd !== null) opts.cwd = cwd;
     const res = (await run('lark-cli', [...args, ...identity], opts)) ?? {};
     const stdout = typeof res.stdout === 'string' ? res.stdout : '';
     if (stdout.trim() === '') {
@@ -192,6 +195,28 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
 
     async downloadFile(options) {
       return downloadResource('file', options);
+    },
+
+    // Export files are sent by path because the CLI writes no attachment key:
+    // it accepts only paths under its working directory, so the caller passes
+    // an absolute path and this adapter makes it cwd-relative.
+    async sendFile({ chatId, filePath }) {
+      const safeChatId = requireSafeId('chatId', chatId);
+      if (typeof filePath !== 'string' || filePath === '') {
+        throw new LarkError('invalid file path');
+      }
+      const rel = cwd === null ? filePath : relative(cwd, filePath);
+      if (rel === '' || isAbsolute(rel) || rel.split(/[\\/]/).includes('..')) {
+        throw new LarkError('file must live under the working directory');
+      }
+      if (dryRun) {
+        log?.info?.(`[dry-run] sendFile ${safeChatId} ${rel}`);
+        return { messageId: '' };
+      }
+      const data = await call([
+        'im', '+messages-send', '--chat-id', safeChatId, '--file', rel.split('\\').join('/'),
+      ]);
+      return { messageId: data.message_id ?? '' };
     },
 
     async reply(messageId, text) {

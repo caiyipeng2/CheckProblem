@@ -116,9 +116,24 @@ function makeHarness(t, {
       larkCalls.push({ op: 'updateCard', messageId, card });
       return { messageId };
     },
-    async fetchDocument({ doc }) {
-      larkCalls.push({ op: 'fetch', doc });
+    async fetchDocument({ doc, format = 'markdown' }) {
+      larkCalls.push({ op: 'fetch', doc, format });
+      if (format === 'xml') {
+        return {
+          documentId: 'docx_1',
+          revisionId: 7,
+          content: '<img name="i.png" alt="商店界面描述"/><whiteboard token="board_1"/><sheet token="sht_1" sheet-id="sheet_a"/>',
+        };
+      }
       return { documentId: 'docx_1', revisionId: 7, content: '# 需求\n\n正文' };
+    },
+    async exportWhiteboardRaw({ token }) {
+      larkCalls.push({ op: 'board', token });
+      return [{ text: '开始' }, { text: '结束' }];
+    },
+    async readSheet({ token, sheetId }) {
+      larkCalls.push({ op: 'sheet', token, sheetId });
+      return [[{ value: '名称' }, { value: '目标' }], [{ value: '金币' }, { value: '6000' }]];
     },
     async downloadFile({ messageId, fileKey, outputPath }) {
       larkCalls.push({ op: 'downloadFile', messageId, fileKey, outputPath });
@@ -1096,4 +1111,49 @@ test('the same file content is analyzed once', async (t) => {
   assert.equal(runs.find((run) => run.messageId === 'om_2').status, 'duplicate');
   assert.match(ops(h.larkCalls, 'reply').at(-1).text, /已分析过/);
   assert.match(JSON.stringify(lastCard(h.larkCalls)), /重复文档/);
+});
+
+test('link analysis enriches images, boards, sheets, related docs and unread links', async (t) => {
+  const main = '# 需求\n\n正文\n\n关联：https://hellowd.feishu.cn/docx/AAAAdiDEfo9jojxG5v1cMsh5n1w\n外部：https://example.com/page';
+  const h = makeHarness(t, {
+    m1Overrides: LINK_M1,
+    larkOverrides: {
+      async fetchDocument({ doc, format = 'markdown' }) {
+        if (format === 'xml') {
+          return {
+            documentId: 'docx_1',
+            revisionId: 7,
+            content: '<img name="i.png" alt="商店界面描述"/><whiteboard token="board_1"/><sheet token="sht_1" sheet-id="sheet_a"/>',
+          };
+        }
+        if (doc.includes('AAAAdiDEfo9jojxG5v1cMsh5n1w')) {
+          return { documentId: 'docx_2', revisionId: 2, content: '# 关联\n\n关联正文' };
+        }
+        return { documentId: 'docx_1', revisionId: 7, content: main };
+      },
+      async exportWhiteboardRaw() {
+        return [{ text: '开始' }];
+      },
+      async readSheet() {
+        return [[{ value: '名称' }, { value: '目标' }], [{ value: '金币' }, { value: '6000' }]];
+      },
+    },
+  });
+
+  await h.requests.handleMessage(textMessage('om_1', `蔡龙 ${LINK}`));
+  await h.requests.whenIdle();
+
+  const [run] = h.store.list();
+  const dir = join(h.dir, 'state', 'm1', run.runId, 'source');
+  const doc = readFileSync(join(dir, 'document.md'), 'utf8');
+  assert.match(doc, /补充资料/);
+  assert.match(doc, /商店界面描述/);
+  assert.match(doc, /画板 board_1/);
+  assert.match(doc, /开始/);
+  assert.match(doc, /内嵌表格 sheet_a/);
+  assert.match(doc, /金币/);
+  assert.match(doc, /关联正文/);
+  assert.match(doc, /外部链接：https:\/\/example\.com\/page/);
+  assert.equal(existsSync(join(dir, 'raw.md')), true);
+  assert.equal(existsSync(join(dir, 'structure.xml')), true);
 });

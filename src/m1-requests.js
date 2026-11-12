@@ -34,6 +34,13 @@ import {
 import { analysisDocTitle, renderAnalysisDoc } from './m1-doc.js';
 import { renderCasesCsv, renderReportMarkdown } from './m1-export.js';
 import { extractDocLinks } from './intent.js';
+import {
+  collectWhiteboardTexts,
+  composeDocument,
+  parseDocumentStructure,
+  renderSupplement,
+  sheetToMarkdown,
+} from './m1-doc-source.js';
 import { parseResultReply } from './m1-result-input.js';
 import { buildCaseName, caseExists, caseMarker, planCaseBatch } from './m1-tapd-cases.js';
 import { extractPlainText, hasTrigger } from './trigger.js';
@@ -1155,6 +1162,95 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     return true;
   }
 
+  function externalLinks(text, docLinks) {
+    const known = new Set(docLinks.map((link) => link.url));
+    const out = [];
+    for (const match of String(text ?? '').matchAll(/https?:\/\/[^\s<>"'）)】\]]+/g)) {
+      const url = match[0].replace(/[.,;!?，。；！？]+$/u, '');
+      if (known.has(url) || out.includes(url)) continue;
+      out.push(url);
+      if (out.length >= 20) break;
+    }
+    return out;
+  }
+
+  async function enrichLinkDocument({ primary, xml, mainToken, limits = {} }) {
+    const structure = parseDocumentStructure(xml);
+    const unresolved = [];
+    const whiteboards = [];
+    const sheets = [];
+    const linkedDocs = [];
+
+    for (const board of structure.whiteboards.slice(0, 5)) {
+      try {
+        const nodes = await lark.exportWhiteboardRaw({ token: board.token });
+        whiteboards.push({ token: board.token, texts: collectWhiteboardTexts(nodes) });
+      } catch {
+        unresolved.push(`画板 ${board.token}：读取失败`);
+      }
+    }
+
+    for (const sheet of structure.sheets.slice(0, 5)) {
+      if (sheet.sheetId === '') {
+        unresolved.push(`内嵌表格 ${sheet.token}：缺少 sheet-id`);
+        continue;
+      }
+      try {
+        const cells = await lark.readSheet({ token: sheet.token, sheetId: sheet.sheetId });
+        sheets.push({
+          sheetId: sheet.sheetId,
+          table: sheetToMarkdown(cells, {
+            maxRows: limits.maxSheetRows ?? 200,
+            maxCols: limits.maxSheetCols ?? 30,
+          }),
+        });
+      } catch {
+        unresolved.push(`内嵌表格 ${sheet.sheetId}：读取失败`);
+      }
+    }
+
+    const docLinks = extractDocLinks(primary, documentHosts)
+      .filter((link) => link.token !== mainToken)
+      .slice(0, limits.maxLinkedDocs ?? 3);
+    for (const link of docLinks) {
+      try {
+        const doc = await lark.fetchDocument({ doc: link.url });
+        const text = String(doc?.content ?? '');
+        if (text.trim() === '') {
+          unresolved.push(`关联文档 ${link.url}：正文为空`);
+          continue;
+        }
+        const cap = limits.maxLinkedChars ?? 20_000;
+        const content = text.length > cap ? `${text.slice(0, cap)}\n（关联文档过长，已截断）` : text;
+        linkedDocs.push({ title: titleOf(text) || link.token, url: link.url, content });
+      } catch {
+        unresolved.push(`关联文档 ${link.url}：读取失败`);
+      }
+    }
+
+    for (const url of externalLinks(primary, docLinks)) {
+      unresolved.push(`外部链接：${url}`);
+    }
+
+    const attachments = structure.attachments
+      .slice(0, limits.maxAttachments ?? 5)
+      .map((item) => ({ name: item.name, token: item.token }));
+    const videos = structure.videos
+      .slice(0, limits.maxVideos ?? 2)
+      .map((item) => ({ name: item.name, token: item.token }));
+
+    const supplement = renderSupplement({
+      images: structure.images.slice(0, 50),
+      whiteboards,
+      sheets,
+      linkedDocs,
+      attachments,
+      videos,
+      unresolved,
+    });
+    return composeDocument({ primary, supplement, maxBytes });
+  }
+
   async function analyzeLink({ message, link, actor }) {
     const kind = 'analyze';
     let fetched;
@@ -1188,7 +1284,21 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     }
 
     const fileName = titleOf(content) || `飞书文档 ${link.token.slice(-8)}`;
-    const file = { fileName, fileSize: bytes };
+    let xml = '';
+    try {
+      const structure = await lark.fetchDocument({ doc: link.url, format: 'xml' });
+      xml = String(structure?.content ?? '');
+    } catch (error) {
+      logLine('warn', `m1 doc structure failed: ${error?.message ?? 'M1_DOC_STRUCTURE'}`);
+    }
+    const composed = await enrichLinkDocument({
+      primary: content,
+      xml,
+      mainToken: link.token,
+      limits: m1?.ingest ?? {},
+    });
+    const finalBytes = Buffer.byteLength(composed, 'utf8');
+    const file = { fileName, fileSize: finalBytes };
     const { run, cardMessageId } = await beginRun({ message, file, actor, kind });
     const runId = run.runId;
 
@@ -1205,14 +1315,16 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       });
       const sourceDir = join(m1.paths.dir, runId, 'source');
       mkdirSync(sourceDir, { recursive: true });
+      writeFileSync(join(sourceDir, 'raw.md'), content);
+      writeFileSync(join(sourceDir, 'structure.xml'), xml);
       const sourcePath = join(sourceDir, 'document.md');
-      writeFileSync(sourcePath, content);
+      writeFileSync(sourcePath, composed);
 
       if (!modelAllowed) {
-        await executeExtract({ runId, cardMessageId, file, bytes, sourcePath });
+        await executeExtract({ runId, cardMessageId, file, bytes: finalBytes, sourcePath });
         return;
       }
-      await executeAnalyze({ runId, cardMessageId, file, bytes, sourcePath });
+      await executeAnalyze({ runId, cardMessageId, file, bytes: finalBytes, sourcePath });
     } catch (error) {
       logLine('error', `m1 link analysis failed: ${error?.message ?? FALLBACK_ERROR[kind]}`);
       await failRun({ runId, kind, file, errorCode: FALLBACK_ERROR[kind], cardMessageId });

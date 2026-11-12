@@ -566,3 +566,29 @@ test('fetchDocument can request the XML structure', async () => {
   assert.equal(doc.content, '<p>x</p>');
   assert.equal(flag(calls[0].args, '--doc-format'), 'xml');
 });
+
+test('exportWhiteboardRaw returns the node list', async () => {
+  const { calls, run } = capture(() => envelope({ nodes: [{ id: 'w1' }] }));
+
+  const nodes = await createLark({ run }).exportWhiteboardRaw({ token: 'board_1' });
+
+  assert.deepEqual(nodes, [{ id: 'w1' }]);
+  const { args } = calls[0];
+  assert.deepEqual(args.slice(0, 2), ['whiteboard', '+export']);
+  assert.equal(flag(args, '--whiteboard-token'), 'board_1');
+  assert.equal(flag(args, '--output-type'), 'raw');
+});
+
+test('readSheet returns the cell matrix for a bounded range', async () => {
+  const { calls, run } = capture(() => envelope({ ranges: [{ cells: [[{ value: 'A' }]] }] }));
+
+  const cells = await createLark({ run }).readSheet({ token: 'sht_1', sheetId: 'sheet_a' });
+
+  assert.deepEqual(cells, [[{ value: 'A' }]]);
+  const { args } = calls[0];
+  assert.deepEqual(args.slice(0, 2), ['sheets', '+cells-get']);
+  assert.equal(flag(args, '--spreadsheet-token'), 'sht_1');
+  assert.equal(flag(args, '--sheet-id'), 'sheet_a');
+  assert.equal(flag(args, '--range'), 'A1:AD200');
+  assert.equal(flag(args, '--include'), 'value');
+});

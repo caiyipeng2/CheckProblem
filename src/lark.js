@@ -258,6 +258,23 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
       };
     },
 
+    async exportWhiteboardRaw({ token }) {
+      const safeToken = requireSafeId('whiteboardToken', token);
+      const data = await call(['whiteboard', '+export', '--whiteboard-token', safeToken, '--output-type', 'raw']);
+      return Array.isArray(data?.nodes) ? data.nodes : [];
+    },
+
+    async readSheet({ token, sheetId, range = 'A1:AD200' }) {
+      const safeToken = requireSafeId('spreadsheetToken', token);
+      const safeSheet = requireSafeId('sheetId', sheetId);
+      const data = await call([
+        'sheets', '+cells-get', '--spreadsheet-token', safeToken,
+        '--sheet-id', safeSheet, '--range', range, '--include', 'value',
+      ]);
+      const cells = data?.ranges?.[0]?.cells;
+      return Array.isArray(cells) ? cells : [];
+    },
+
     async fetchDocument({ doc, format = 'markdown' }) {
       if (typeof doc !== 'string' || doc.trim() === '') throw new LarkError('invalid document');
       const docFormat = format === 'xml' ? 'xml' : 'markdown';

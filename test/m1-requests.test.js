@@ -1393,3 +1393,28 @@ test('a schedule sheet is used as an index of requirement documents', async (t) 
   assert.match(ops(h.larkCalls, 'reply')[0].text, /识别到 2 个需求文档/);
   assert.equal(h.store.list().every((run) => run.status === 'drafted'), true);
 });
+
+test('an old run backfills the real document title before showing the case source', async (t) => {
+  const h = makeHarness(t);
+  const analysis = {
+    ...ANALYSIS,
+    cases: [{
+      ...ANALYSIS.cases[0],
+      source_anchors: [{ section_id: 'section-1', locator: 'line:3' }],
+    }],
+  };
+  const run = draftedRun(h, { analysis });
+  h.store.update(run.runId, (record) => {
+    record.source = { kind: 'link', key: 'DOCX1:1', docToken: 'DOCX1', host: 'hellowd.feishu.cn' };
+    record.file = { fileName: '**1. 版本控制**', bytes: 1 };
+  });
+  const current = h.store.get(run.runId);
+
+  h.requests.enqueue(cardEvent(current, 'detail', { caseId: 'case-1' }));
+  await h.requests.whenIdle();
+
+  const text = JSON.stringify(lastCard(h.larkCalls));
+  assert.match(text, /转生需求文档3行/);
+  assert.equal(text.includes('版本控制'), false);
+  assert.equal(h.store.get(run.runId).source.title, '转生需求');
+});

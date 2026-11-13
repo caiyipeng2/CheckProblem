@@ -473,15 +473,16 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       }));
       return;
     }
-    const analysis = analysisOf(run.runId);
+    const current = value.action === 'detail' ? await ensureRunTitle(run) : run;
+    const analysis = analysisOf(current.runId);
     if (analysis === undefined) return;
     const card = value.action === 'detail'
       ? buildCaseDetailCard({
-        analysis, runId: run.runId, revision: run.revision, caseId: value.caseId, page: value.page,
-        documentName: run.file?.fileName ?? '',
+        analysis, runId: current.runId, revision: current.revision, caseId: value.caseId,
+        page: value.page, documentName: documentTitleOf(current),
       })
-      : buildCaseListCard({ analysis, runId: run.runId, revision: run.revision, page: value.page });
-    if (card !== null) await refreshCard(run.cardMessageId, card);
+      : buildCaseListCard({ analysis, runId: current.runId, revision: current.revision, page: value.page });
+    if (card !== null) await refreshCard(current.cardMessageId, card);
   }
 
   async function noticeFor(run, text) {
@@ -489,8 +490,9 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
   }
 
   async function applyReview({ runId, caseId, decision, comment, actor }) {
-    const run = store.get(runId);
+    let run = store.get(runId);
     if (!run) return;
+    run = await ensureRunTitle(run);
     const analysis = analysisOf(runId);
     if (analysis === undefined) return;
     const current = Array.isArray(analysis.cases)
@@ -500,7 +502,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     if (current.review_status === 'REJECTED' && decision !== 'rejected') {
       const card = buildCaseDetailCard({
         analysis, runId, revision: run.revision, caseId, errorCode: 'M1_CASE_TERMINAL',
-        documentName: run.file?.fileName ?? '',
+        documentName: documentTitleOf(run),
       });
       if (card !== null) await refreshCard(run.cardMessageId, card);
       return;
@@ -514,7 +516,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     if (!reviewed.ok) {
       const card = buildCaseDetailCard({
         analysis, runId, revision: run.revision, caseId, errorCode: reviewed.code,
-        documentName: run.file?.fileName ?? '',
+        documentName: documentTitleOf(run),
       });
       if (card !== null) await refreshCard(run.cardMessageId, card);
       return;
@@ -526,7 +528,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     } catch {
       const card = buildCaseDetailCard({
         analysis, runId, revision: run.revision, caseId, errorCode: 'M1_OUTPUT_INVALID',
-        documentName: run.file?.fileName ?? '',
+        documentName: documentTitleOf(run),
       });
       if (card !== null) await refreshCard(run.cardMessageId, card);
       return;
@@ -545,7 +547,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     await refreshDoc(runId);
     const final = store.get(runId);
     const card = buildCaseDetailCard({
-      analysis: updated, runId, revision: final.revision, caseId, documentName: final.file?.fileName ?? '',
+      analysis: updated, runId, revision: final.revision, caseId, documentName: documentTitleOf(final),
     });
     if (card !== null) await refreshCard(final.cardMessageId, card);
     logLine('info', `m1 run ${runId} case ${caseId} ${decision}`);
@@ -590,8 +592,9 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
   }
 
   async function applyResult({ runId, caseId, text, actor, replyId }) {
-    const run = store.get(runId);
+    let run = store.get(runId);
     if (!run) return false;
+    run = await ensureRunTitle(run);
     const analysis = analysisOf(runId);
     if (analysis === undefined) return false;
     const item = Array.isArray(analysis.cases)
@@ -657,7 +660,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     await refreshDoc(runId);
     const final = store.get(runId);
     const card = buildCaseDetailCard({
-      analysis: updated, runId, revision: final.revision, caseId, documentName: final.file?.fileName ?? '',
+      analysis: updated, runId, revision: final.revision, caseId, documentName: documentTitleOf(final),
     });
     if (card !== null) await refreshCard(final.cardMessageId, card);
     await notify(replyId, `结果已登记：${parsed.decision}`);
@@ -1129,6 +1132,28 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     return cleanTitle(match ? match[1] : '');
   }
 
+  function documentTitleOf(run) {
+    return cleanTitle(run?.source?.title) || cleanTitle(run?.file?.fileName) || '';
+  }
+
+  // Older runs stored the first heading as fileName. Fetch the real document
+  // title once by token and persist it, so source labels stay stable.
+  async function ensureRunTitle(run) {
+    if (!run || cleanTitle(run.source?.title) !== '') return run;
+    const token = run.source?.docToken;
+    if (typeof token !== 'string' || token === '') return run;
+    try {
+      const meta = await lark.getDocumentMeta({ token });
+      const title = cleanTitle(meta?.title);
+      if (title === '') return run;
+      return store.update(run.runId, (record) => {
+        record.source = { ...(record.source ?? {}), title };
+      });
+    } catch {
+      return run;
+    }
+  }
+
   const FAILED_STATUSES = new Set(['extract_failed', 'analysis_failed']);
 
   function fileHash(path) {
@@ -1157,7 +1182,9 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     const hash = fileHash(staged.sourcePath);
     if (hash === '') return false;
     store.update(runId, (record) => {
-      record.source = { kind: 'file', key: `sha256:${hash}`, sha256: hash, fileName: file.fileName };
+      record.source = {
+        kind: 'file', key: `sha256:${hash}`, sha256: hash, fileName: file.fileName, title: cleanTitle(file.fileName),
+      };
     });
     const existing = findDuplicateFile(runId, hash);
     if (existing === undefined) return false;
@@ -1574,6 +1601,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
           revisionId,
           host: link.host,
           fileName: title,
+          title,
         };
       });
       const sourceDir = join(m1.paths.dir, runId, 'source');
@@ -1649,6 +1677,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
           revisionId,
           host: link.host,
           fileName,
+          title: fileName,
         };
       });
       const sourceDir = join(m1.paths.dir, runId, 'source');

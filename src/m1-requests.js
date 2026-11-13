@@ -842,8 +842,9 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
 
   async function refreshLedger(runId) {
     if (doc === null) return;
-    const run = store.get(runId);
+    let run = store.get(runId);
     if (!run) return;
+    run = await ensureRunTitle(run);
     const analysis = analysisOf(runId);
     const cases = Array.isArray(analysis?.cases) ? analysis.cases : [];
     const approved = cases.filter((item) => item.review_status === 'APPROVED').length;
@@ -854,6 +855,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
         projectName: projectNameOf(projectId),
         entry: {
           runId: run.runId,
+          name: documentTitleOf(run),
           analysisId: run.analysisId ?? '',
           status: run.status,
           cases: cases.length,
@@ -873,14 +875,15 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
 
   async function ensureDoc(runId) {
     if (doc === null) return undefined;
-    const run = store.get(runId);
+    let run = store.get(runId);
     const analysis = analysisOf(runId);
     if (!run || analysis === undefined) return undefined;
     if (run.doc) return run.doc;
-    const title = analysisDocTitle({ fileName: run.file?.fileName, analysisId: analysis.analysis_id });
+    run = await ensureRunTitle(run);
+    const title = analysisDocTitle({ fileName: documentTitleOf(run), at: clock() });
     let state;
     try {
-      state = await doc.createDoc({ title, content: renderAnalysisDoc({ run, analysis }) });
+      state = await doc.createDoc({ title, content: renderAnalysisDoc({ run, analysis, now: clock() }) });
     } catch (error) {
       logLine('warn', `m1 doc create failed: ${error?.message ?? 'M1_DOC_CREATE'}`);
       state = { status: 'unknown', title };
@@ -894,16 +897,17 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
 
   async function refreshDoc(runId) {
     if (doc === null) return;
-    const run = store.get(runId);
+    let run = store.get(runId);
     if (!run || !run.doc || run.doc.status === 'unknown' || run.doc.status === 'disabled') return;
     if (typeof run.doc.token !== 'string' || run.doc.token === '') return;
     const analysis = analysisOf(runId);
     if (analysis === undefined) return;
+    run = await ensureRunTitle(run);
     const content = renderAnalysisDoc({
       run,
       analysis,
       gap: artifactSafe(runId, 'gap-report'),
-      handoff: artifactSafe(runId, 'handoff'),
+      now: clock(),
     });
     let status;
     try {

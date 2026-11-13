@@ -8,34 +8,33 @@ import {
 } from '../src/m1-doc.js';
 
 const ANALYSIS = {
-  analysis_id: 'analysis-1',
-  source: { sections: [{ section_id: 's1', text: '原文机密内容' }] },
-  provenance: { analyzer_id: 'rule-based-m1-v1', mode: 'rule_based', model_id: null },
-  requirements: [{ requirement_id: 'req-1', title: '升级规则', rule: '花金币升级' }],
-  risks: [{ risk_id: 'risk-1', description: '重复扣费', severity: 'high' }],
-  testpoints: [{ testpoint_id: 'tp-1', title: '验证升级', category: 'normal' }],
+  analysis_id: 'analysis-secret-1',
+  source: { sections: [{ section_id: 'section-secret-1', text: '原文机密内容' }] },
+  provenance: { analyzer_id: 'rule-secret-v1', mode: 'rule_based', model_id: null },
+  requirements: [{ requirement_id: 'req-secret-1', title: '升级规则', rule: '花金币升级' }],
+  risks: [{ risk_id: 'risk-secret-1', description: '重复扣费', severity: 'high' }],
+  testpoints: [{ testpoint_id: 'tp-secret-1', title: '验证升级', category: 'normal' }],
   questions: [],
   gaps: [],
   cases: [{
-    case_id: 'case-1',
+    case_id: 'case-secret-1',
     title: '升级一次',
     review_status: 'APPROVED',
     approved: true,
     preconditions: ['金币充足'],
     steps: ['点击升级'],
-    expectation: { assertions: [{ assertion_id: 'assert-1', description: '金币扣一次', expected: '余额减少一次' }] },
-    source_anchors: [{ section_id: 's1', locator: 'p1' }],
+    expectation: { assertions: [{ assertion_id: 'assert-secret-1', description: '金币扣一次', expected: '余额减少一次' }] },
+    source_anchors: [{ section_id: 'section-secret-1', locator: 'line:9', section_sha256: 'sha-secret-1' }],
   }],
   result_history: [{
-    case_id: 'case-1',
+    case_id: 'case-secret-1',
     decision: 'PASS',
     comment: 'ok',
-    evidence_ids: ['om_e1'],
-    observations: [{ assertion_id: 'assert-1', status: 'PASS', actual: '正常', evidence_ids: ['om_e1'] }],
+    evidence_ids: ['om-secret-1'],
+    observations: [{ assertion_id: 'assert-secret-1', status: 'PASS', actual: '正常', evidence_ids: ['om-secret-1'] }],
   }],
 };
 const GAP = { blocked_reason: ['unexecuted_cases'], manual_result_summary: { pass: 1, fail: 0, blocked: 0 } };
-const HANDOFF = { status: 'BLOCKED', unresolved_bindings: ['build_id'] };
 const RUN = { runId: 'run-1', file: { fileName: '需求.docx' }, status: 'reviewing' };
 
 function tmpDir(t) {
@@ -66,41 +65,74 @@ function fakeLark(overrides = {}) {
 
 const settings = (extra = {}) => ({ enabled: true, folderToken: '', ledgerTitle: 'M1 分析台账', ...extra });
 
-test('the document title carries a short analysis id for recovery', () => {
+test('the document title is human readable and carries no analysis id', () => {
   assert.equal(
-    analysisDocTitle({ fileName: '需求.docx', analysisId: 'analysis-81ebe5524991cb8283a7' }),
-    'M1 需求分析｜需求.docx｜e5524991cb8283a7',
+    analysisDocTitle({ fileName: '**1. 版本控制**', at: new Date(2026, 10, 13, 10, 42).getTime() }),
+    'M1 需求分析｜1. 版本控制｜2026-11-13 10:42',
   );
 });
 
-test('the analysis document renders products but never the source text', () => {
-  const doc = renderAnalysisDoc({ run: RUN, analysis: ANALYSIS, gap: GAP, handoff: HANDOFF });
+test('the analysis document uses natural numbering and hides internal ids', () => {
+  const doc = renderAnalysisDoc({
+    run: RUN, analysis: ANALYSIS, gap: GAP, now: new Date(2026, 10, 13, 10, 42).getTime(),
+  });
 
-  assert.match(doc, /M1:analysis-1/);
-  assert.match(doc, /升级规则/);
-  assert.match(doc, /重复扣费/);
-  assert.match(doc, /验证升级/);
-  assert.match(doc, /case-1/);
-  assert.match(doc, /已通过/);
-  assert.match(doc, /om_e1/);
-  assert.match(doc, /unexecuted_cases/);
-  assert.match(doc, /build_id/);
+  assert.match(doc, /# 需求分析｜需求\.docx/);
+  assert.match(doc, /- 来源文件：需求\.docx/);
+  assert.match(doc, /- 当前状态：审核中/);
+  assert.match(doc, /- 用例：1 条（已通过 1 条）/);
+  assert.match(doc, /\| 1 \| 升级规则 \| 花金币升级 \|/);
+  assert.match(doc, /\| 1 \| 重复扣费 \| 高 \|/);
+  assert.match(doc, /\| 1 \| 验证升级 \| 正向 \|/);
+  assert.match(doc, /### 1\. 升级一次/);
+  assert.match(doc, /- 操作步骤：\n {2}1\. 点击升级/);
+  assert.match(doc, /- 预期结果：\n {2}1\. 金币扣一次：余额减少一次/);
+  assert.match(doc, /- 用例 1 · 通过 · ok/);
+  assert.match(doc, /还有用例未执行/);
+  assert.match(doc, /生成时间：2026-11-13 10:42/);
+
+  for (const secret of [
+    'analysis-secret-1', 'req-secret-1', 'risk-secret-1', 'tp-secret-1', 'case-secret-1',
+    'assert-secret-1', 'section-secret-1', 'sha-secret-1', 'rule-secret-v1', 'om-secret-1',
+    'unexecuted_cases', 'build_id', 'M0 交接', 'M1:',
+  ]) {
+    assert.equal(doc.includes(secret), false, secret);
+  }
   assert.equal(doc.includes('原文机密内容'), false);
 });
 
-test('the ledger document lists each run once', () => {
+test('the source name prefers the real document title over the first heading', () => {
+  const doc = renderAnalysisDoc({
+    run: { ...RUN, source: { title: '三合一属性Buff' }, file: { fileName: '**1. 版本控制**' } },
+    analysis: ANALYSIS,
+  });
+  assert.match(doc, /- 来源文件：三合一属性Buff/);
+
+  const fallback = renderAnalysisDoc({
+    run: { ...RUN, file: { fileName: '**1. 版本控制**' } },
+    analysis: ANALYSIS,
+  });
+  assert.match(fallback, /- 来源文件：1\. 版本控制/);
+});
+
+test('the ledger document lists each run once with natural numbering', () => {
   const doc = renderLedgerDoc({
     projectName: '武器店',
     entries: [
-      { runId: 'run-1', analysisId: 'analysis-1', status: 'reviewing', cases: 3, approved: 1, docUrl: 'https://x/docx/1' },
-      { runId: 'run-2', analysisId: 'analysis-2', status: 'drafted', cases: 2, approved: 0 },
+      {
+        runId: 'run-secret-1', name: '三合一属性Buff', status: 'reviewing', cases: 3, approved: 1, docUrl: 'https://x/docx/1',
+      },
+      {
+        runId: 'run-secret-2', name: '', status: 'drafted', cases: 2, approved: 0,
+      },
     ],
   });
 
   assert.match(doc, /M1 分析台账｜武器店/);
-  assert.match(doc, /run-1/);
-  assert.match(doc, /https:\/\/x\/docx\/1/);
-  assert.equal((doc.match(/run-1/g) ?? []).length, 1);
+  assert.match(doc, /\| 1 \| 三合一属性Buff \| 审核中 \| 3 \| 1 \| \[打开\]\(https:\/\/x\/docx\/1\) \|/);
+  assert.match(doc, /\| 2 \| 未命名文档 \| 待审核 \| 2 \| 0 \| — \|/);
+  assert.equal(doc.includes('run-secret'), false);
+  assert.equal(doc.includes('reviewing'), false);
 });
 
 test('creating a document returns ready, or recovers by title when the result is unknown', async (t) => {

@@ -12,22 +12,81 @@ const REVIEW_LABELS = {
   CHANGES_REQUESTED: '需修改',
   REJECTED: '已拒绝',
 };
+const RUN_STATUS_LABELS = {
+  created: '排队中',
+  extracted: '已抽取',
+  drafted: '待审核',
+  reviewing: '审核中',
+  result_recorded: '结果已登记',
+  extract_failed: '抽取失败',
+  analysis_failed: '分析失败',
+  duplicate: '重复文档',
+};
+const SEVERITY_LABELS = { high: '高', medium: '中', low: '低' };
+const CATEGORY_LABELS = { normal: '正向', boundary: '边界', exception: '异常' };
+const RESULT_LABELS = { PASS: '通过', FAIL: '失败', BLOCKED: '阻塞' };
+const GAP_REASON_LABELS = {
+  no_planned_cases: '尚未生成用例',
+  unreviewed_cases: '还有用例未审核',
+  uncovered_source_sections: '部分原文段落未被测试点覆盖',
+  requirements_without_testpoints: '部分需求没有对应测试点',
+  risks_without_cases: '部分风险没有对应用例',
+  unconfirmed_defects: '还有缺陷未确认',
+  unexecuted_cases: '还有用例未执行',
+  blocked_results: '存在阻塞的测试结果',
+};
+const TAPD_STATUS_LABELS = { sending: '创建中', done: '已创建', unknown: '待确认', failed: '创建失败' };
 
 function clip(value, max) {
   return String(value ?? '').slice(0, max);
+}
+
+function cleanName(value) {
+  return clip(String(value ?? '')
+    .replace(/^#+\s*/, '')
+    .replace(/[*_`~]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim(), 60);
+}
+
+function pad(value) {
+  return String(value).padStart(2, '0');
+}
+
+function formatTime(value) {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function timeLabel(value) {
+  const formatted = formatTime(value);
+  return formatted !== '' ? formatted : clip(value, 20);
+}
+
+function documentName(run) {
+  return cleanName(run?.source?.title) || cleanName(run?.file?.fileName) || '未命名文档';
+}
+
+function reviewLabel(value) {
+  const key = String(value ?? '').toUpperCase();
+  return REVIEW_LABELS[key] ?? clip(value, 20);
+}
+
+function runStatusLabel(value) {
+  return RUN_STATUS_LABELS[value] ?? (clip(value, 20) || '未知');
 }
 
 function cell(value) {
   return clip(value, 300).replace(/\|/g, '\|').replace(/\r?\n/g, ' ');
 }
 
-export function analysisDocTitle({ fileName, analysisId } = {}) {
-  const name = clip(fileName, 60) || '未命名文件';
-  const short = String(analysisId ?? '').slice(-16) || 'unknown';
-  return `M1 需求分析｜${name}｜${short}`;
+export function analysisDocTitle({ fileName, at = Date.now() } = {}) {
+  const name = cleanName(fileName) || '未命名文件';
+  return `M1 需求分析｜${name}｜${formatTime(at)}`;
 }
 
-export function renderAnalysisDoc({ run, analysis, gap, handoff } = {}) {
+export function renderAnalysisDoc({ run, analysis, gap, now = Date.now() } = {}) {
   const cases = Array.isArray(analysis?.cases) ? analysis.cases : [];
   const requirements = Array.isArray(analysis?.requirements) ? analysis.requirements : [];
   const risks = Array.isArray(analysis?.risks) ? analysis.risks : [];
@@ -35,96 +94,122 @@ export function renderAnalysisDoc({ run, analysis, gap, handoff } = {}) {
   const results = Array.isArray(analysis?.result_history) ? analysis.result_history : [];
   const history = Array.isArray(analysis?.review?.history) ? analysis.review.history : [];
   const reasons = Array.isArray(gap?.blocked_reason) ? gap.blocked_reason : [];
-  const unresolved = Array.isArray(handoff?.unresolved_bindings) ? handoff.unresolved_bindings : [];
+  const approved = cases.filter((item) => item.review_status === 'APPROVED').length;
+  const caseNumber = new Map(cases.map((item, index) => [item.case_id, index + 1]));
 
   const lines = [
-    '# M1 需求分析',
+    `# 需求分析｜${documentName(run)}`,
     '',
     '> 由蔡龙 M1 自动维护，勿直接编辑正文；批注请用评论。',
     '',
-    `M1:${analysis?.analysis_id ?? 'unknown'}`,
-    '',
-    `- 分析编号：${analysis?.analysis_id ?? '未知'}`,
-    `- 来源文件：${run?.file?.fileName ?? '未知'}`,
-    `- 当前状态：${run?.status ?? '未知'}`,
-    `- 分析器：${analysis?.provenance?.analyzer_id ?? '未知'}（${analysis?.provenance?.mode ?? '未知'}）`,
+    `- 来源文件：${documentName(run)}`,
+    `- 当前状态：${runStatusLabel(run?.status)}`,
+    `- 用例：${cases.length} 条（已通过 ${approved} 条）`,
     '',
     '## 需求',
     '',
-    '| 编号 | 标题 | 规则 |',
+    '| 序号 | 需求 | 说明 |',
     '| --- | --- | --- |',
   ];
-  for (const item of requirements) {
-    lines.push(`| ${cell(item.requirement_id)} | ${cell(item.title)} | ${cell(item.rule)} |`);
-  }
-  lines.push('', '## 风险', '', '| 编号 | 描述 | 严重度 |', '| --- | --- | --- |');
-  for (const item of risks) {
-    lines.push(`| ${cell(item.risk_id)} | ${cell(item.description)} | ${cell(item.severity)} |`);
-  }
-  lines.push('', '## 测试点', '', '| 编号 | 标题 | 类别 |', '| --- | --- | --- |');
-  for (const item of testpoints) {
-    lines.push(`| ${cell(item.testpoint_id)} | ${cell(item.title)} | ${cell(item.category)} |`);
-  }
-  lines.push('', '## 用例', '', '| 编号 | 标题 | 审核状态 | 置信度 |', '| --- | --- | --- | --- |');
-  for (const item of cases) {
-    lines.push(`| ${cell(item.case_id)} | ${cell(item.title)} | ${REVIEW_LABELS[item.review_status] ?? cell(item.review_status)} | ${cell(item.confidence?.level ?? '')} |`);
-  }
-  lines.push('', '### 用例明细', '');
-  for (const item of cases) {
-    lines.push(`#### ${cell(item.title)}（${cell(item.case_id)}）`, '');
-    lines.push(`- 状态：${REVIEW_LABELS[item.review_status] ?? cell(item.review_status)}`);
-    if (Array.isArray(item.preconditions) && item.preconditions.length) {
-      lines.push(`- 前置：${clip(item.preconditions.join('；'), 500)}`);
-    }
-    if (Array.isArray(item.steps) && item.steps.length) {
-      lines.push(`- 步骤：${clip(item.steps.join('；'), 800)}`);
+  if (requirements.length === 0) lines.push('| — | 暂无需求条目 | — |');
+  requirements.forEach((item, index) => {
+    lines.push(`| ${index + 1} | ${cell(item.title)} | ${cell(item.rule)} |`);
+  });
+  lines.push('', '## 风险', '', '| 序号 | 风险说明 | 严重程度 |', '| --- | --- | --- |');
+  if (risks.length === 0) lines.push('| — | 暂无风险条目 | — |');
+  risks.forEach((item, index) => {
+    lines.push(`| ${index + 1} | ${cell(item.description)} | ${cell(SEVERITY_LABELS[item.severity] ?? item.severity)} |`);
+  });
+  lines.push('', '## 测试点', '', '| 序号 | 测试点 | 类型 |', '| --- | --- | --- |');
+  if (testpoints.length === 0) lines.push('| — | 暂无测试点 | — |');
+  testpoints.forEach((item, index) => {
+    lines.push(`| ${index + 1} | ${cell(item.title)} | ${cell(CATEGORY_LABELS[item.category] ?? item.category)} |`);
+  });
+  lines.push('', '## 用例', '', '| 序号 | 用例 | 优先级 | 审核状态 |', '| --- | --- | --- | --- |');
+  if (cases.length === 0) lines.push('| — | 暂无用例 | — | — |');
+  cases.forEach((item, index) => {
+    lines.push(`| ${index + 1} | ${cell(item.title)} | ${cell(item.priority ?? '')} | ${reviewLabel(item.review_status)} |`);
+  });
+  lines.push('', '## 用例明细', '');
+  cases.forEach((item, index) => {
+    lines.push(`### ${index + 1}. ${cell(item.title)}`, '');
+    lines.push(`- 审核状态：${reviewLabel(item.review_status)}`);
+    if (typeof item.priority === 'string' && item.priority !== '') lines.push(`- 优先级：${cell(item.priority)}`);
+    const preconditions = Array.isArray(item.preconditions) ? item.preconditions : [];
+    lines.push(`- 前置条件：${preconditions.length ? clip(preconditions.join('；'), 500) : '无'}`);
+    const steps = Array.isArray(item.steps) ? item.steps : [];
+    if (steps.length === 0) {
+      lines.push('- 操作步骤：无');
+    } else {
+      lines.push('- 操作步骤：');
+      steps.forEach((step, stepIndex) => lines.push(`  ${stepIndex + 1}. ${clip(step, 300)}`));
     }
     const assertions = Array.isArray(item.expectation?.assertions) ? item.expectation.assertions : [];
-    for (const assertion of assertions) {
-      lines.push(`- 断言 ${cell(assertion.assertion_id)}：${cell(assertion.description)}（预期：${cell(assertion.expected)}）`);
+    if (assertions.length === 0) {
+      lines.push('- 预期结果：无');
+    } else {
+      lines.push('- 预期结果：');
+      assertions.forEach((assertion, assertionIndex) => {
+        const description = clip(assertion.description, 120);
+        const expected = clip(assertion.expected, 300);
+        lines.push(`  ${assertionIndex + 1}. ${description}${expected ? `：${expected}` : ''}`);
+      });
+    }
+    lines.push('');
+  });
+  if (history.length > 0) {
+    lines.push('## 审核历史', '');
+    for (const entry of history) {
+      const time = timeLabel(entry.created_at);
+      const affected = (Array.isArray(entry.affected_case_ids) ? entry.affected_case_ids : [])
+        .map((id) => caseNumber.get(id))
+        .filter((number) => number !== undefined)
+        .join('、');
+      const parts = [
+        time,
+        reviewLabel(entry.decision),
+        entry.comment ? `备注：${cell(entry.comment)}` : '',
+        affected ? `涉及用例：${affected}` : '',
+      ].filter((part) => part !== '');
+      lines.push(`- ${parts.join(' · ')}`);
     }
     lines.push('');
   }
-  lines.push('## 审核历史', '');
-  if (history.length === 0) lines.push('- 暂无审核记录');
-  for (const entry of history) {
-    lines.push(`- ${cell(entry.created_at)} · ${cell(entry.reviewer)} · ${cell(entry.decision)} · ${cell(entry.comment)} · 用例 ${(entry.affected_case_ids ?? []).map((id) => cell(id)).join('、')}`);
+  if (results.length > 0) {
+    lines.push('## 结果登记', '');
+    for (const result of results) {
+      const number = caseNumber.get(result.case_id);
+      const parts = [
+        timeLabel(result.created_at),
+        number === undefined ? '' : `用例 ${number}`,
+        RESULT_LABELS[result.decision] ?? cell(result.decision),
+        result.comment ? cell(result.comment) : '',
+      ].filter((part) => part !== '');
+      lines.push(`- ${parts.join(' · ')}`);
+    }
+    lines.push('');
   }
-  lines.push('', '## 结果登记', '');
-  if (results.length === 0) lines.push('- 暂无结果记录');
-  for (const result of results) {
-    const evidence = Array.isArray(result.evidence_ids) ? result.evidence_ids.map((id) => cell(id)).join('、') : '';
-    lines.push(`- ${cell(result.created_at)} · 用例 ${cell(result.case_id)} · ${cell(result.decision)} · ${cell(result.comment)}${evidence ? ` · 证据 ${evidence}` : ''}`);
+  if (gap !== undefined && gap !== null) {
+    lines.push('## 缺口报告', '');
+    if (reasons.length === 0) {
+      lines.push('- 状态：无缺口');
+    } else {
+      lines.push('- 状态：存在缺口');
+      lines.push(`- 待补齐：${reasons.map((reason) => cell(GAP_REASON_LABELS[reason] ?? reason)).join('、')}`);
+    }
+    lines.push('');
   }
-  lines.push(
-    '',
-    '## 缺口报告',
-    '',
-    `- 状态：${reasons.length ? 'BLOCKED' : 'PASS'}`,
-    ...(reasons.length ? [`- 阻塞原因：${reasons.map((reason) => cell(reason)).join('、')}`] : []),
-    '',
-    '## TAPD',
-    '',
-    ...(Object.keys(run?.tapdCases ?? {}).length
-      ? [
-        '| 用例 | 状态 | TAPD ID |',
-        '| --- | --- | --- |',
-        ...Object.entries(run.tapdCases).map(
-          ([caseId, value]) => `| ${cell(caseId)} | ${cell(value?.status)} | ${cell(value?.tapdId ?? value?.error ?? '')} |`,
-        ),
-      ]
-      : ['- 尚未创建测试用例。']),
-    '',
-    '## M0 交接',
-    '',
-    `- 状态：${cell(handoff?.status ?? '未生成')}`,
-    ...(unresolved.length ? [`- 待补齐绑定：${unresolved.map((item) => cell(item)).join('、')}`] : []),
-    '',
-    '---',
-    '',
-    `生成时间：${new Date().toISOString()} · 蔡龙 M1 自动维护`,
-    '',
-  );
+  if (Object.keys(run?.tapdCases ?? {}).length) {
+    lines.push('## TAPD 用例', '', '| 序号 | 用例 | 状态 | TAPD 用例 |', '| --- | --- | --- | --- |');
+    for (const [caseId, value] of Object.entries(run.tapdCases)) {
+      const number = caseNumber.get(caseId);
+      if (number === undefined) continue;
+      const status = TAPD_STATUS_LABELS[value?.status] ?? cell(value?.status);
+      lines.push(`| ${number} | ${cell(cases[number - 1]?.title)} | ${status} | ${cell(value?.tapdId ?? '') || '—'} |`);
+    }
+    lines.push('');
+  }
+  lines.push('---', '', `生成时间：${formatTime(now)} · 蔡龙 M1 自动维护`, '');
   return lines.join('\n');
 }
 
@@ -135,16 +220,18 @@ export function renderLedgerDoc({ projectName, entries } = {}) {
     '',
     '> 由蔡龙 M1 自动维护；每行一次分析，详情见文档链接。',
     '',
-    '| 分析 | 状态 | 用例 | 已通过 | 文档 | 更新时间 |',
-    '| --- | --- | --- | --- | --- | --- |',
+    '| 序号 | 需求文档 | 状态 | 用例 | 已通过 | 文档 | 更新时间 |',
+    '| --- | --- | --- | --- | --- | --- | --- |',
   ];
-  for (const entry of list) {
+  list.forEach((entry, index) => {
     const doc = typeof entry.docUrl === 'string' && entry.docUrl !== ''
       ? `[打开](${entry.docUrl})`
       : '—';
-    lines.push(`| ${cell(entry.runId)} | ${cell(entry.status)} | ${Number(entry.cases) || 0} | ${Number(entry.approved) || 0} | ${doc} | ${cell(entry.updatedAt ?? '')} |`);
-  }
-  lines.push('', `生成时间：${new Date().toISOString()} · 蔡龙 M1 自动维护`, '');
+    const name = cleanName(entry.name) || '未命名文档';
+    const time = timeLabel(entry.updatedAt) || '—';
+    lines.push(`| ${index + 1} | ${cell(name)} | ${runStatusLabel(entry.status)} | ${Number(entry.cases) || 0} | ${Number(entry.approved) || 0} | ${doc} | ${cell(time)} |`);
+  });
+  lines.push('', `生成时间：${formatTime(Date.now())} · 蔡龙 M1 自动维护`, '');
   return lines.join('\n');
 }
 

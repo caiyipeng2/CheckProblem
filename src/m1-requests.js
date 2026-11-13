@@ -883,7 +883,9 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     const title = analysisDocTitle({ fileName: documentTitleOf(run), at: clock() });
     let state;
     try {
-      state = await doc.createDoc({ title, content: renderAnalysisDoc({ run, analysis, now: clock() }) });
+      state = await doc.createDoc({
+        title, content: renderAnalysisDoc({ run, analysis, now: clock() }), format: 'xml',
+      });
     } catch (error) {
       logLine('warn', `m1 doc create failed: ${error?.message ?? 'M1_DOC_CREATE'}`);
       state = { status: 'unknown', title };
@@ -911,7 +913,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     });
     let status;
     try {
-      status = await doc.updateDoc({ token: run.doc.token, content });
+      status = await doc.updateDoc({ token: run.doc.token, content, format: 'xml' });
     } catch (error) {
       logLine('warn', `m1 doc update failed: ${error?.message ?? 'M1_DOC_UPDATE'}`);
       status = { status: 'stale' };

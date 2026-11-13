@@ -221,7 +221,7 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
 
     // M1 documents always use Markdown + stdin: the body can be long and may
     // contain characters that do not belong in one argv.
-    async createDocument({ title, content, folderToken = '' }) {
+    async createDocument({ title, content, folderToken = '', format = 'markdown' }) {
       if (typeof title !== 'string' || title.trim() === '') throw new LarkError('invalid document title');
       if (typeof content !== 'string' || content === '') throw new LarkError('invalid document content');
       if (dryRun) {
@@ -230,7 +230,7 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
       }
       const args = [
         'docs', '+create', '--title', title.trim().slice(0, 200),
-        '--content', '-', '--doc-format', 'markdown',
+        '--content', '-', '--doc-format', format === 'xml' ? 'xml' : 'markdown',
       ];
       if (folderToken !== '') args.push('--parent-token', requireSafeId('folderToken', folderToken));
       else args.push('--parent-position', 'my_library');
@@ -242,7 +242,7 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
       };
     },
 
-    async updateDocument({ doc, content }) {
+    async updateDocument({ doc, content, format = 'markdown' }) {
       const safeDoc = requireSafeId('doc', doc);
       if (typeof content !== 'string' || content === '') throw new LarkError('invalid document content');
       if (dryRun) {
@@ -251,7 +251,7 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
       }
       const data = await call([
         'docs', '+update', '--doc', safeDoc, '--command', 'overwrite',
-        '--doc-format', 'markdown', '--content', '-',
+        '--doc-format', format === 'xml' ? 'xml' : 'markdown', '--content', '-',
       ], content);
       return {
         documentId: typeof data?.document?.document_id === 'string' ? data.document.document_id : safeDoc,

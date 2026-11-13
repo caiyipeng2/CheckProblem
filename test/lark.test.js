@@ -511,6 +511,20 @@ test('updateDocument overwrites the whole document with markdown', async () => {
   assert.equal(opts.stdin, '# 新');
 });
 
+test('document writes can send DocxXML instead of markdown', async () => {
+  const created = capture(() => envelope({ document: { document_id: 'docx_1', url: 'u' } }));
+  await createLark({ run: created.run }).createDocument({
+    title: 't', content: '<p>x</p>', format: 'xml',
+  });
+  assert.equal(flag(created.calls[0].args, '--doc-format'), 'xml');
+  assert.equal(created.calls[0].opts.stdin, '<p>x</p>');
+
+  const updated = capture(() => envelope({ document: { document_id: 'docx_1' } }));
+  await createLark({ run: updated.run }).updateDocument({ doc: 'docx_1', content: '<p>x</p>', format: 'xml' });
+  assert.equal(flag(updated.calls[0].args, '--doc-format'), 'xml');
+  assert.equal(updated.calls[0].opts.stdin, '<p>x</p>');
+});
+
 test('searchDocuments maps tokens, urls and unhighlighted titles', async () => {
   const { calls, run } = capture(() => envelope({
     results: [

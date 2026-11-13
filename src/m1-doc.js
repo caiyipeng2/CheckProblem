@@ -106,15 +106,53 @@ export function splitClauses(value) {
   return parts;
 }
 
-function pushClauses(lines, value) {
-  const clauses = splitClauses(value);
-  if (clauses.length === 0) {
-    lines.push('（暂无说明）');
-  } else if (clauses.length === 1) {
-    lines.push(clip(clauses[0], 300));
-  } else {
-    clauses.forEach((clause, index) => lines.push(`${index + 1}. ${clip(clause, 300)}`));
-  }
+function xmlEscape(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function xmlCell(value) {
+  const text = clip(value, 300).trim();
+  return `<td><p>${xmlEscape(text === '' ? '—' : text)}</p></td>`;
+}
+
+// Feishu DocxXML keeps block structure inside a table cell, so a long clause
+// list can stay in its 说明/风险说明 column and still break into numbered lines.
+function xmlClauseCell(value) {
+  const clauses = splitClauses(value).map((clause) => clip(clause, 300));
+  if (clauses.length === 0) return '<td><p>—</p></td>';
+  if (clauses.length === 1) return `<td><p>${xmlEscape(clauses[0])}</p></td>`;
+  return `<td><ol>${clauses.map((clause) => `<li>${xmlEscape(clause)}</li>`).join('')}</ol></td>`;
+}
+
+function xmlTable(headers, rows) {
+  const cols = `<colgroup>${headers.map(() => '<col/>').join('')}</colgroup>`;
+  const head = `<thead><tr>${headers.map((header) => `<th><p>${xmlEscape(header)}</p></th>`).join('')}</tr></thead>`;
+  const body = `<tbody>${rows.map((cells) => `<tr>${cells.join('')}</tr>`).join('')}</tbody>`;
+  return `<table>${cols}${head}${body}</table>`;
+}
+
+function xmlOrdered(items, max) {
+  return `<ol>${items.map((item) => `<li>${xmlEscape(clip(item, max))}</li>`).join('')}</ol>`;
+}
+
+function xmlBullets(lines) {
+  return `<ul>${lines.map((line) => `<li>${xmlEscape(line)}</li>`).join('')}</ul>`;
+}
+
+const SEVERITY_RANK = { high: 0, medium: 1, low: 2 };
+
+function sortedRisks(risks) {
+  return risks
+    .map((item, index) => ({ item, index }))
+    .sort((left, right) => {
+      const rankLeft = SEVERITY_RANK[left.item.severity] ?? 3;
+      const rankRight = SEVERITY_RANK[right.item.severity] ?? 3;
+      return rankLeft - rankRight || left.index - right.index;
+    })
+    .map((entry) => entry.item);
 }
 
 export function analysisDocTitle({ fileName, at = Date.now() } = {}) {
@@ -134,129 +172,134 @@ export function renderAnalysisDoc({ run, analysis, gap, now = Date.now() } = {})
   const caseNumber = new Map(cases.map((item, index) => [item.case_id, index + 1]));
 
   const lines = [
-    `# 需求分析｜${documentName(run)}`,
-    '',
-    '> 由蔡龙 M1 自动维护，勿直接编辑正文；批注请用评论。',
-    '',
-    `- 来源文件：${documentName(run)}`,
-    `- 当前状态：${runStatusLabel(run?.status)}`,
-    `- 用例：${cases.length} 条（已通过 ${approved} 条）`,
-    '',
-    '## 需求',
-    '',
+    `<h1>需求分析｜${xmlEscape(documentName(run))}</h1>`,
+    '<blockquote><p>由蔡龙 M1 自动维护，勿直接编辑正文；批注请用评论。</p></blockquote>',
+    `<p>来源文件：${xmlEscape(documentName(run))}<br/>当前状态：${xmlEscape(runStatusLabel(run?.status))}<br/>用例：${cases.length} 条（已通过 ${approved} 条）</p>`,
+    '<h2>需求</h2>',
   ];
-  if (requirements.length === 0) lines.push('暂无需求条目', '');
-  requirements.forEach((item, index) => {
-    lines.push(`### ${index + 1}. ${cell(item.title)}`, '');
-    pushClauses(lines, item.rule);
-    lines.push('');
-  });
-  lines.push('## 风险', '');
-  if (risks.length === 0) lines.push('暂无风险条目', '');
-  risks.forEach((item, index) => {
-    const severity = SEVERITY_LABELS[item.severity] ?? clip(item.severity, 10);
-    lines.push(`### ${index + 1}. ${severity !== '' ? `${severity}风险` : '风险'}`, '');
-    pushClauses(lines, item.description);
-    lines.push('');
-  });
-  lines.push('', '## 测试点', '', '| 序号 | 测试点 | 类型 |', '| --- | --- | --- |');
-  if (testpoints.length === 0) lines.push('| — | 暂无测试点 | — |');
-  testpoints.forEach((item, index) => {
-    lines.push(`| ${index + 1} | ${cell(item.title)} | ${cell(CATEGORY_LABELS[item.category] ?? item.category)} |`);
-  });
-  lines.push('', '## 用例', '', '| 序号 | 用例 | 优先级 | 审核状态 |', '| --- | --- | --- | --- |');
-  if (cases.length === 0) lines.push('| — | 暂无用例 | — | — |');
+  if (requirements.length === 0) {
+    lines.push('<p>暂无需求条目</p>');
+  } else {
+    lines.push(xmlTable(['序号', '需求', '说明'], requirements.map((item, index) => [
+      `<td><p>${index + 1}</p></td>`,
+      xmlCell(item.title),
+      xmlClauseCell(item.rule),
+    ])));
+  }
+  lines.push('<h2>风险</h2>');
+  if (risks.length === 0) {
+    lines.push('<p>暂无风险条目</p>');
+  } else {
+    lines.push(xmlTable(['序号', '风险说明', '严重程度'], sortedRisks(risks).map((item, index) => [
+      `<td><p>${index + 1}</p></td>`,
+      xmlClauseCell(item.description),
+      xmlCell(SEVERITY_LABELS[item.severity] ?? item.severity),
+    ])));
+  }
+  lines.push('<h2>测试点</h2>');
+  if (testpoints.length === 0) {
+    lines.push('<p>暂无测试点</p>');
+  } else {
+    lines.push(xmlTable(['序号', '测试点', '类型'], testpoints.map((item, index) => [
+      `<td><p>${index + 1}</p></td>`,
+      xmlCell(item.title),
+      xmlCell(CATEGORY_LABELS[item.category] ?? item.category),
+    ])));
+  }
+  lines.push('<h2>用例</h2>');
+  if (cases.length === 0) {
+    lines.push('<p>暂无用例</p>');
+  } else {
+    lines.push(xmlTable(['序号', '用例', '优先级', '审核状态'], cases.map((item, index) => [
+      `<td><p>${index + 1}</p></td>`,
+      xmlCell(item.title),
+      xmlCell(item.priority ?? ''),
+      xmlCell(reviewLabel(item.review_status)),
+    ])));
+  }
+  lines.push('<h2>用例明细</h2>');
   cases.forEach((item, index) => {
-    lines.push(`| ${index + 1} | ${cell(item.title)} | ${cell(item.priority ?? '')} | ${reviewLabel(item.review_status)} |`);
-  });
-  lines.push('', '## 用例明细', '');
-  cases.forEach((item, index) => {
-    lines.push(`### ${index + 1}. ${cell(item.title)}`, '');
-    lines.push(`- 审核状态：${reviewLabel(item.review_status)}`);
-    if (typeof item.priority === 'string' && item.priority !== '') lines.push(`- 优先级：${cell(item.priority)}`);
+    lines.push(`<h3>${index + 1}. ${xmlEscape(clip(item.title, 200))}</h3>`);
+    lines.push(`<p><b>审核状态：</b>${xmlEscape(reviewLabel(item.review_status))}</p>`);
+    if (typeof item.priority === 'string' && item.priority !== '') {
+      lines.push(`<p><b>优先级：</b>${xmlEscape(item.priority)}</p>`);
+    }
     const preconditions = Array.isArray(item.preconditions) ? item.preconditions : [];
-    if (preconditions.length === 0) {
-      lines.push('- 前置条件：无');
-    } else if (preconditions.length === 1) {
-      lines.push(`- 前置条件：${clip(preconditions[0], 300)}`);
+    if (preconditions.length <= 1) {
+      lines.push(`<p><b>前置条件：</b>${preconditions.length === 0 ? '无' : xmlEscape(clip(preconditions[0], 300))}</p>`);
     } else {
-      lines.push('- 前置条件：');
-      preconditions.forEach((condition, conditionIndex) => lines.push(`  ${conditionIndex + 1}. ${clip(condition, 300)}`));
+      lines.push('<p><b>前置条件：</b></p>');
+      lines.push(xmlOrdered(preconditions, 300));
     }
     const steps = Array.isArray(item.steps) ? item.steps : [];
-    if (steps.length === 0) {
-      lines.push('- 操作步骤：无');
-    } else {
-      lines.push('- 操作步骤：');
-      steps.forEach((step, stepIndex) => lines.push(`  ${stepIndex + 1}. ${clip(step, 300)}`));
-    }
+    lines.push(steps.length === 0 ? '<p><b>操作步骤：</b>无</p>' : '<p><b>操作步骤：</b></p>');
+    if (steps.length > 0) lines.push(xmlOrdered(steps, 300));
     const assertions = Array.isArray(item.expectation?.assertions) ? item.expectation.assertions : [];
-    if (assertions.length === 0) {
-      lines.push('- 预期结果：无');
-    } else {
-      lines.push('- 预期结果：');
-      assertions.forEach((assertion, assertionIndex) => {
+    lines.push(assertions.length === 0 ? '<p><b>预期结果：</b>无</p>' : '<p><b>预期结果：</b></p>');
+    if (assertions.length > 0) {
+      const expectations = assertions.map((assertion) => {
         const description = clip(assertion.description, 120);
         const expected = clip(assertion.expected, 300);
-        lines.push(`  ${assertionIndex + 1}. ${description}${expected ? `：${expected}` : ''}`);
+        return `${description}${expected ? `：${expected}` : ''}`;
       });
+      lines.push(xmlOrdered(expectations, 500));
     }
-    lines.push('');
   });
   if (history.length > 0) {
-    lines.push('## 审核历史', '');
-    for (const entry of history) {
-      const time = timeLabel(entry.created_at);
+    lines.push('<h2>审核历史</h2>');
+    const entries = history.map((entry) => {
       const affected = (Array.isArray(entry.affected_case_ids) ? entry.affected_case_ids : [])
         .map((id) => caseNumber.get(id))
         .filter((number) => number !== undefined)
         .join('、');
-      const parts = [
-        time,
+      return [
+        timeLabel(entry.created_at),
         reviewLabel(entry.decision),
         entry.comment ? `备注：${cell(entry.comment)}` : '',
         affected ? `涉及用例：${affected}` : '',
-      ].filter((part) => part !== '');
-      lines.push(`- ${parts.join(' · ')}`);
-    }
-    lines.push('');
+      ].filter((part) => part !== '').join(' · ');
+    });
+    lines.push(xmlBullets(entries));
   }
   if (results.length > 0) {
-    lines.push('## 结果登记', '');
-    for (const result of results) {
+    lines.push('<h2>结果登记</h2>');
+    const entries = results.map((result) => {
       const number = caseNumber.get(result.case_id);
-      const parts = [
+      return [
         timeLabel(result.created_at),
         number === undefined ? '' : `用例 ${number}`,
         RESULT_LABELS[result.decision] ?? cell(result.decision),
         result.comment ? cell(result.comment) : '',
-      ].filter((part) => part !== '');
-      lines.push(`- ${parts.join(' · ')}`);
-    }
-    lines.push('');
+      ].filter((part) => part !== '').join(' · ');
+    });
+    lines.push(xmlBullets(entries));
   }
   if (gap !== undefined && gap !== null) {
-    lines.push('## 缺口报告', '');
-    if (reasons.length === 0) {
-      lines.push('- 状态：无缺口');
-    } else {
-      lines.push('- 状态：存在缺口');
-      lines.push(`- 待补齐：${reasons.map((reason) => cell(GAP_REASON_LABELS[reason] ?? reason)).join('、')}`);
-    }
-    lines.push('');
+    lines.push('<h2>缺口报告</h2>');
+    lines.push(reasons.length === 0
+      ? '<ul><li>状态：无缺口</li></ul>'
+      : xmlBullets([
+        '状态：存在缺口',
+        `待补齐：${reasons.map((reason) => GAP_REASON_LABELS[reason] ?? reason).join('、')}`,
+      ]));
   }
   if (Object.keys(run?.tapdCases ?? {}).length) {
-    lines.push('## TAPD 用例', '', '| 序号 | 用例 | 状态 | TAPD 用例 |', '| --- | --- | --- | --- |');
+    lines.push('<h2>TAPD 用例</h2>');
+    const rows = [];
     for (const [caseId, value] of Object.entries(run.tapdCases)) {
       const number = caseNumber.get(caseId);
       if (number === undefined) continue;
-      const status = TAPD_STATUS_LABELS[value?.status] ?? cell(value?.status);
-      lines.push(`| ${number} | ${cell(cases[number - 1]?.title)} | ${status} | ${cell(value?.tapdId ?? '') || '—'} |`);
+      rows.push([
+        `<td><p>${number}</p></td>`,
+        xmlCell(cases[number - 1]?.title),
+        xmlCell(TAPD_STATUS_LABELS[value?.status] ?? value?.status),
+        xmlCell(value?.tapdId ?? ''),
+      ]);
     }
-    lines.push('');
+    if (rows.length > 0) lines.push(xmlTable(['序号', '用例', '状态', 'TAPD 用例'], rows));
   }
-  lines.push('---', '', `生成时间：${formatTime(now)} · 蔡龙 M1 自动维护`, '');
-  return lines.join('\n');
+  lines.push('<hr/>', `<p>生成时间：${xmlEscape(formatTime(now))} · 蔡龙 M1 自动维护</p>`);
+  return lines.join('');
 }
 
 export function renderLedgerDoc({ projectName, entries } = {}) {
@@ -312,10 +355,10 @@ export function createM1Doc({ settings, dir, lark, clock = () => Date.now(), log
     }
   }
 
-  async function createDoc({ title, content }) {
+  async function createDoc({ title, content, format = 'markdown' }) {
     if (!enabled) return { status: 'disabled', title };
     try {
-      const created = await lark.createDocument({ title, content, folderToken });
+      const created = await lark.createDocument({ title, content, folderToken, format });
       if (created?.documentId && created?.url) {
         return { status: 'ready', token: created.documentId, url: created.url, title };
       }
@@ -329,11 +372,11 @@ export function createM1Doc({ settings, dir, lark, clock = () => Date.now(), log
     return { status: 'unknown', title };
   }
 
-  async function updateDoc({ token, content }) {
+  async function updateDoc({ token, content, format = 'markdown' }) {
     if (!enabled) return { status: 'disabled' };
     if (typeof token !== 'string' || token === '') return { status: 'unknown' };
     try {
-      await lark.updateDocument({ doc: token, content });
+      await lark.updateDocument({ doc: token, content, format });
       return { status: 'ready' };
     } catch (error) {
       logLine('warn', `m1 doc update failed: ${error?.message ?? 'M1_DOC_UPDATE'}`);

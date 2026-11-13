@@ -46,12 +46,12 @@ function tmpDir(t) {
 function fakeLark(overrides = {}) {
   const calls = { create: [], update: [], search: [] };
   const lark = {
-    async createDocument({ title, content, folderToken }) {
-      calls.create.push({ title, content, folderToken });
+    async createDocument({ title, content, folderToken, format }) {
+      calls.create.push({ title, content, folderToken, format });
       return { documentId: 'docx_1', url: 'https://x.feishu.cn/docx/docx_1' };
     },
-    async updateDocument({ doc, content }) {
-      calls.update.push({ doc, content });
+    async updateDocument({ doc, content, format }) {
+      calls.update.push({ doc, content, format });
       return { documentId: doc };
     },
     async searchDocuments({ query }) {
@@ -77,19 +77,17 @@ test('the analysis document uses natural numbering and hides internal ids', () =
     run: RUN, analysis: ANALYSIS, gap: GAP, now: new Date(2026, 10, 13, 10, 42).getTime(),
   });
 
-  assert.match(doc, /# 需求分析｜需求\.docx/);
-  assert.match(doc, /- 来源文件：需求\.docx/);
-  assert.match(doc, /- 当前状态：审核中/);
-  assert.match(doc, /- 用例：1 条（已通过 1 条）/);
-  assert.match(doc, /### 1\. 升级规则\n\n花金币升级/);
-  assert.match(doc, /### 1\. 高风险\n\n重复扣费/);
-  assert.match(doc, /\| 1 \| 验证升级 \| 正向 \|/);
-  assert.match(doc, /### 1\. 升级一次/);
-  assert.match(doc, /- 操作步骤：\n {2}1\. 点击升级/);
-  assert.match(doc, /- 预期结果：\n {2}1\. 金币扣一次：余额减少一次/);
-  assert.match(doc, /- 用例 1 · 通过 · ok/);
-  assert.match(doc, /还有用例未执行/);
-  assert.match(doc, /生成时间：2026-11-13 10:42/);
+  assert.match(doc, /<h1>需求分析｜需求\.docx<\/h1>/);
+  assert.match(doc, /<p>来源文件：需求\.docx<br\/>当前状态：审核中<br\/>用例：1 条（已通过 1 条）<\/p>/);
+  assert.match(doc, /<td><p>1<\/p><\/td><td><p>升级规则<\/p><\/td><td><p>花金币升级<\/p><\/td>/);
+  assert.match(doc, /<td><p>1<\/p><\/td><td><p>重复扣费<\/p><\/td><td><p>高<\/p><\/td>/);
+  assert.match(doc, /<td><p>1<\/p><\/td><td><p>验证升级<\/p><\/td><td><p>正向<\/p><\/td>/);
+  assert.match(doc, /<h3>1\. 升级一次<\/h3>/);
+  assert.match(doc, /<p><b>操作步骤：<\/b><\/p><ol><li>点击升级<\/li><\/ol>/);
+  assert.match(doc, /<p><b>预期结果：<\/b><\/p><ol><li>金币扣一次：余额减少一次<\/li><\/ol>/);
+  assert.match(doc, /<li>用例 1 · 通过 · ok<\/li>/);
+  assert.match(doc, /<li>待补齐：还有用例未执行<\/li>/);
+  assert.match(doc, /<p>生成时间：2026-11-13 10:42 · 蔡龙 M1 自动维护<\/p>/);
 
   for (const secret of [
     'analysis-secret-1', 'req-secret-1', 'risk-secret-1', 'tp-secret-1', 'case-secret-1',
@@ -117,9 +115,36 @@ test('long requirement and risk prose becomes numbered lines', () => {
   };
   const doc = renderAnalysisDoc({ run: RUN, analysis });
 
-  assert.match(doc, /### 1\. 入口状态\n\n1\. 系统无开启条件，入口常驻主界面\n2\. 入口位置存在文档内冲突：2\.3 表写「主界面左下竖排按钮」，4\.2 与 6\.1 写「右侧」\n3\. 入口以三颗宝石表达生效项：全灰→点亮一颗→全亮（包含「A；B」括号内分号）/);
-  assert.match(doc, /### 1\. 高风险\n\n1\. 入口位置在文档内不一致\n2\. 红点消失\/保留时机错误会让玩家误判/);
+  assert.match(doc, /<td><ol><li>系统无开启条件，入口常驻主界面<\/li><li>入口位置存在文档内冲突：2\.3 表写「主界面左下竖排按钮」，4\.2 与 6\.1 写「右侧」<\/li><li>入口以三颗宝石表达生效项：全灰→点亮一颗→全亮（包含「A；B」括号内分号）<\/li><\/ol><\/td>/);
+  assert.match(doc, /<td><ol><li>入口位置在文档内不一致<\/li><li>红点消失\/保留时机错误会让玩家误判<\/li><\/ol><\/td>/);
   assert.equal(doc.includes('1. 系统无开启条件，入口常驻主界面；'), false);
+});
+
+test('risks are listed from high to low', () => {
+  const analysis = {
+    ...ANALYSIS,
+    risks: [
+      { risk_id: 'risk-1', description: '中风险甲', severity: 'medium' },
+      { risk_id: 'risk-2', description: '低风险甲', severity: 'low' },
+      { risk_id: 'risk-3', description: '高风险甲', severity: 'high' },
+      { risk_id: 'risk-4', description: '中风险乙', severity: 'medium' },
+      { risk_id: 'risk-5', description: '高风险乙', severity: 'high' },
+    ],
+  };
+  const doc = renderAnalysisDoc({ run: RUN, analysis });
+  const positions = ['高风险甲', '高风险乙', '中风险甲', '中风险乙', '低风险甲']
+    .map((title) => doc.indexOf(title));
+  assert.equal(positions.every((position, index) => position >= 0 && (index === 0 || position > positions[index - 1])), true);
+});
+
+test('xml output escapes markup characters', () => {
+  const analysis = {
+    ...ANALYSIS,
+    requirements: [{ requirement_id: 'req-1', title: 'A & B', rule: '1 < 2 且 3 > 2' }],
+  };
+  const doc = renderAnalysisDoc({ run: RUN, analysis });
+  assert.match(doc, /<td><p>A &amp; B<\/p><\/td>/);
+  assert.match(doc, /<td><p>1 &lt; 2 且 3 &gt; 2<\/p><\/td>/);
 });
 
 test('the source name prefers the real document title over the first heading', () => {
@@ -127,13 +152,13 @@ test('the source name prefers the real document title over the first heading', (
     run: { ...RUN, source: { title: '三合一属性Buff' }, file: { fileName: '**1. 版本控制**' } },
     analysis: ANALYSIS,
   });
-  assert.match(doc, /- 来源文件：三合一属性Buff/);
+  assert.match(doc, /<p>来源文件：三合一属性Buff<br\/>/);
 
   const fallback = renderAnalysisDoc({
     run: { ...RUN, file: { fileName: '**1. 版本控制**' } },
     analysis: ANALYSIS,
   });
-  assert.match(fallback, /- 来源文件：1\. 版本控制/);
+  assert.match(fallback, /<p>来源文件：1\. 版本控制<br\/>/);
 });
 
 test('the ledger document lists each run once with natural numbering', () => {
@@ -161,9 +186,10 @@ test('creating a document returns ready, or recovers by title when the result is
   const { lark, calls } = fakeLark();
   const client = createM1Doc({ settings: settings(), dir, lark, clock: () => 0 });
 
-  const ready = await client.createDoc({ title: 'T1', content: 'C1' });
+  const ready = await client.createDoc({ title: 'T1', content: '<p>C1</p>', format: 'xml' });
   assert.deepEqual(ready, { status: 'ready', token: 'docx_1', url: 'https://x.feishu.cn/docx/docx_1', title: 'T1' });
   assert.equal(calls.create.length, 1);
+  assert.equal(calls.create[0].format, 'xml');
 
   const failing = fakeLark({
     async createDocument() {

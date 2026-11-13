@@ -333,6 +333,19 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
       return Array.isArray(cells) ? cells : [];
     },
 
+    async getDocumentMeta({ token }) {
+      const safeToken = requireSafeId('documentToken', token);
+      const data = await call(
+        ['drive', 'metas', 'batch_query', '--data', '-'],
+        JSON.stringify({ request_docs: [{ doc_token: safeToken, doc_type: 'docx' }], with_url: true }),
+      );
+      const meta = Array.isArray(data?.metas) ? data.metas[0] : undefined;
+      return {
+        title: typeof meta?.title === 'string' ? meta.title : '',
+        url: typeof meta?.url === 'string' ? meta.url : '',
+      };
+    },
+
     async fetchDocument({ doc, format = 'markdown' }) {
       if (typeof doc !== 'string' || doc.trim() === '') throw new LarkError('invalid document');
       const docFormat = format === 'xml' ? 'xml' : 'markdown';

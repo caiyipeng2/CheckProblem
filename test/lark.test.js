@@ -655,3 +655,14 @@ test('readSheetCells keeps rich text mentions for index sheets', async () => {
   assert.equal(cells[0][0].rich_text[0].mention_token, 'doc_1');
   assert.equal(calls[0].args.includes('--include'), false);
 });
+
+test('getDocumentMeta returns the real docx title', async () => {
+  const { calls, run } = capture(() => envelope({ metas: [{ title: '转生', url: 'https://x/docx/d1' }] }));
+
+  const meta = await createLark({ run }).getDocumentMeta({ token: 'doc_1' });
+
+  assert.deepEqual(meta, { title: '转生', url: 'https://x/docx/d1' });
+  assert.deepEqual(calls[0].args.slice(0, 3), ['drive', 'metas', 'batch_query']);
+  assert.equal(calls[0].args.includes('--data'), true);
+  assert.match(calls[0].opts.stdin, /"doc_token":"doc_1"/);
+});

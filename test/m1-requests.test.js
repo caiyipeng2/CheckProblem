@@ -128,6 +128,10 @@ function makeHarness(t, {
       }
       return { documentId: 'docx_1', revisionId: 7, content: '# 需求\n\n正文' };
     },
+    async getDocumentMeta({ token }) {
+      larkCalls.push({ op: 'docMeta', token });
+      return { title: '转生需求', url: 'https://hellowd.feishu.cn/docx/' + token };
+    },
     async exportWhiteboardRaw({ token }) {
       larkCalls.push({ op: 'board', token });
       return [{ text: '开始' }, { text: '结束' }];
@@ -1033,6 +1037,7 @@ test('an addressed link from an allowed sender runs the M1 analysis', async (t) 
   const [run] = h.store.list();
   assert.equal(run.status, 'drafted');
   assert.equal(run.source.key, 'OCgddiDEfo9jojxG5v1cMsh5n1w:7');
+  assert.equal(run.file.fileName, '转生需求');
   const analyze = h.bridgeCalls.find((call) => call.op === 'analyze');
   assert.equal(analyze.input, join(h.dir, 'state', 'm1', run.runId, 'source', 'document.md'));
   assert.match(JSON.stringify(lastCard(h.larkCalls)), /草稿完成/);

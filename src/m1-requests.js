@@ -1107,9 +1107,18 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     return names.includes(String(name).trim());
   }
 
+  function cleanTitle(value) {
+    return String(value ?? '')
+      .replace(/^#+\s*/, '')
+      .replace(/[*_`~]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80);
+  }
+
   function titleOf(markdown) {
     const match = /^#\s+(.+)$/m.exec(String(markdown ?? ''));
-    return match ? match[1].trim().slice(0, 80) : '';
+    return cleanTitle(match ? match[1] : '');
   }
 
   const FAILED_STATUSES = new Set(['extract_failed', 'analysis_failed']);
@@ -1612,7 +1621,13 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       return;
     }
 
-    const fileName = titleOf(content) || `飞书文档 ${link.token.slice(-8)}`;
+    let meta = { title: '' };
+    try {
+      meta = await lark.getDocumentMeta({ token: link.token });
+    } catch (error) {
+      logLine('warn', `m1 doc meta failed: ${error?.message ?? 'M1_DOC_META'}`);
+    }
+    const fileName = cleanTitle(meta?.title) || titleOf(content) || `飞书文档 ${link.token.slice(-8)}`;
     const file = { fileName, fileSize: bytes };
     const { run, cardMessageId } = await beginRun({ message, file, actor, kind });
     const runId = run.runId;

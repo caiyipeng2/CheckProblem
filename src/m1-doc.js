@@ -81,6 +81,42 @@ function cell(value) {
   return clip(value, 300).replace(/\|/g, '\|').replace(/\r?\n/g, ' ');
 }
 
+const OPENING = new Set(['「', '『', '（', '(', '“']);
+const CLOSING = new Set(['」', '』', '）', ')', '”']);
+
+// Split prose into clauses so long paragraphs become readable numbered lines.
+// Punctuation inside brackets or quotes never ends a clause.
+export function splitClauses(value) {
+  const parts = [];
+  let current = '';
+  let depth = 0;
+  for (const character of String(value ?? '')) {
+    if (OPENING.has(character)) depth += 1;
+    if (CLOSING.has(character)) depth = Math.max(0, depth - 1);
+    if (depth === 0 && (character === '；' || character === ';' || character === '。' || character === '\n' || character === '\r')) {
+      const part = current.trim();
+      if (part !== '') parts.push(part);
+      current = '';
+      continue;
+    }
+    current += character;
+  }
+  const tail = current.trim();
+  if (tail !== '') parts.push(tail);
+  return parts;
+}
+
+function pushClauses(lines, value) {
+  const clauses = splitClauses(value);
+  if (clauses.length === 0) {
+    lines.push('（暂无说明）');
+  } else if (clauses.length === 1) {
+    lines.push(clip(clauses[0], 300));
+  } else {
+    clauses.forEach((clause, index) => lines.push(`${index + 1}. ${clip(clause, 300)}`));
+  }
+}
+
 export function analysisDocTitle({ fileName, at = Date.now() } = {}) {
   const name = cleanName(fileName) || '未命名文件';
   return `M1 需求分析｜${name}｜${formatTime(at)}`;
@@ -108,17 +144,20 @@ export function renderAnalysisDoc({ run, analysis, gap, now = Date.now() } = {})
     '',
     '## 需求',
     '',
-    '| 序号 | 需求 | 说明 |',
-    '| --- | --- | --- |',
   ];
-  if (requirements.length === 0) lines.push('| — | 暂无需求条目 | — |');
+  if (requirements.length === 0) lines.push('暂无需求条目', '');
   requirements.forEach((item, index) => {
-    lines.push(`| ${index + 1} | ${cell(item.title)} | ${cell(item.rule)} |`);
+    lines.push(`### ${index + 1}. ${cell(item.title)}`, '');
+    pushClauses(lines, item.rule);
+    lines.push('');
   });
-  lines.push('', '## 风险', '', '| 序号 | 风险说明 | 严重程度 |', '| --- | --- | --- |');
-  if (risks.length === 0) lines.push('| — | 暂无风险条目 | — |');
+  lines.push('## 风险', '');
+  if (risks.length === 0) lines.push('暂无风险条目', '');
   risks.forEach((item, index) => {
-    lines.push(`| ${index + 1} | ${cell(item.description)} | ${cell(SEVERITY_LABELS[item.severity] ?? item.severity)} |`);
+    const severity = SEVERITY_LABELS[item.severity] ?? clip(item.severity, 10);
+    lines.push(`### ${index + 1}. ${severity !== '' ? `${severity}风险` : '风险'}`, '');
+    pushClauses(lines, item.description);
+    lines.push('');
   });
   lines.push('', '## 测试点', '', '| 序号 | 测试点 | 类型 |', '| --- | --- | --- |');
   if (testpoints.length === 0) lines.push('| — | 暂无测试点 | — |');
@@ -136,7 +175,14 @@ export function renderAnalysisDoc({ run, analysis, gap, now = Date.now() } = {})
     lines.push(`- 审核状态：${reviewLabel(item.review_status)}`);
     if (typeof item.priority === 'string' && item.priority !== '') lines.push(`- 优先级：${cell(item.priority)}`);
     const preconditions = Array.isArray(item.preconditions) ? item.preconditions : [];
-    lines.push(`- 前置条件：${preconditions.length ? clip(preconditions.join('；'), 500) : '无'}`);
+    if (preconditions.length === 0) {
+      lines.push('- 前置条件：无');
+    } else if (preconditions.length === 1) {
+      lines.push(`- 前置条件：${clip(preconditions[0], 300)}`);
+    } else {
+      lines.push('- 前置条件：');
+      preconditions.forEach((condition, conditionIndex) => lines.push(`  ${conditionIndex + 1}. ${clip(condition, 300)}`));
+    }
     const steps = Array.isArray(item.steps) ? item.steps : [];
     if (steps.length === 0) {
       lines.push('- 操作步骤：无');

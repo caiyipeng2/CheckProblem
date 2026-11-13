@@ -81,8 +81,8 @@ test('the analysis document uses natural numbering and hides internal ids', () =
   assert.match(doc, /- 来源文件：需求\.docx/);
   assert.match(doc, /- 当前状态：审核中/);
   assert.match(doc, /- 用例：1 条（已通过 1 条）/);
-  assert.match(doc, /\| 1 \| 升级规则 \| 花金币升级 \|/);
-  assert.match(doc, /\| 1 \| 重复扣费 \| 高 \|/);
+  assert.match(doc, /### 1\. 升级规则\n\n花金币升级/);
+  assert.match(doc, /### 1\. 高风险\n\n重复扣费/);
   assert.match(doc, /\| 1 \| 验证升级 \| 正向 \|/);
   assert.match(doc, /### 1\. 升级一次/);
   assert.match(doc, /- 操作步骤：\n {2}1\. 点击升级/);
@@ -99,6 +99,27 @@ test('the analysis document uses natural numbering and hides internal ids', () =
     assert.equal(doc.includes(secret), false, secret);
   }
   assert.equal(doc.includes('原文机密内容'), false);
+});
+
+test('long requirement and risk prose becomes numbered lines', () => {
+  const analysis = {
+    ...ANALYSIS,
+    requirements: [{
+      requirement_id: 'req-secret-1',
+      title: '入口状态',
+      rule: '系统无开启条件，入口常驻主界面；入口位置存在文档内冲突：2.3 表写「主界面左下竖排按钮」，4.2 与 6.1 写「右侧」。入口以三颗宝石表达生效项：全灰→点亮一颗→全亮（包含「A；B」括号内分号）。',
+    }],
+    risks: [{
+      risk_id: 'risk-secret-1',
+      description: '入口位置在文档内不一致；红点消失/保留时机错误会让玩家误判。',
+      severity: 'high',
+    }],
+  };
+  const doc = renderAnalysisDoc({ run: RUN, analysis });
+
+  assert.match(doc, /### 1\. 入口状态\n\n1\. 系统无开启条件，入口常驻主界面\n2\. 入口位置存在文档内冲突：2\.3 表写「主界面左下竖排按钮」，4\.2 与 6\.1 写「右侧」\n3\. 入口以三颗宝石表达生效项：全灰→点亮一颗→全亮（包含「A；B」括号内分号）/);
+  assert.match(doc, /### 1\. 高风险\n\n1\. 入口位置在文档内不一致\n2\. 红点消失\/保留时机错误会让玩家误判/);
+  assert.equal(doc.includes('1. 系统无开启条件，入口常驻主界面；'), false);
 });
 
 test('the source name prefers the real document title over the first heading', () => {

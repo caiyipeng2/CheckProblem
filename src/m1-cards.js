@@ -226,6 +226,19 @@ function caseLabel(item) {
   return CASE_LABELS[item?.review_status] ?? String(item?.review_status ?? '未知');
 }
 
+function docLabel(name) {
+  const base = String(name ?? '').replace(/\.[A-Za-z0-9]+$/, '').trim() || '需求';
+  return base.endsWith('文档') ? base : `${base}文档`;
+}
+
+function sourceLabel(anchor, documentName) {
+  const label = docLabel(documentName);
+  const locator = String(anchor?.locator ?? '');
+  const line = /^line:(\d+)/.exec(locator);
+  if (line) return `${label}${line[1]}行`;
+  return locator === '' ? label : `${label}（${clip(locator, 20)}）`;
+}
+
 function caseTitle(item) {
   return clip(item?.title, 80) || clip(item?.case_id, 40) || '未命名用例';
 }
@@ -277,11 +290,12 @@ export function buildCaseListCard({ analysis, runId, revision = 0, page = 0, pag
 
   buttonSeq = 0;
   const elements = [];
-  const slice = cases.slice(current * size, current * size + size);
+  const start = current * size;
+  const slice = cases.slice(start, start + size);
   if (slice.length === 0) elements.push(div('没有可审核的用例。'));
-  for (const item of slice) {
+  for (const [offset, item] of slice.entries()) {
     elements.push(row([
-      column([div(`${caseTitle(item)} — ${caseLabel(item)}`)], 4),
+      column([div(`${start + offset + 1}. ${caseTitle(item)} — ${caseLabel(item)}`)], 4),
       column([actionButton('详情', actionValue('detail', {
         runId, revision, page: current, caseId: item.case_id,
       }))], 1),
@@ -311,7 +325,7 @@ export function buildCaseListCard({ analysis, runId, revision = 0, page = 0, pag
 }
 
 export function buildCaseDetailCard({
-  analysis, runId, revision = 0, caseId, page = 0, errorCode = '',
+  analysis, runId, revision = 0, caseId, page = 0, errorCode = '', documentName = '',
 } = {}) {
   const cases = Array.isArray(analysis?.cases) ? analysis.cases : [];
   const item = cases.find((candidate) => candidate.case_id === caseId);
@@ -319,9 +333,10 @@ export function buildCaseDetailCard({
 
   const status = item.review_status;
   const terminal = status === 'REJECTED';
+  const caseIndex = cases.findIndex((candidate) => candidate.case_id === caseId) + 1;
   const elements = [
     div(`状态：${caseLabel(item)}`),
-    div(`编号：${clip(item.case_id, 60)}`),
+    div(`编号：${caseIndex}`),
   ];
   if (item.confidence && typeof item.confidence === 'object') {
     elements.push(div(`置信度：${clip(item.confidence.level, 20) || '未知'}`));
@@ -334,14 +349,15 @@ export function buildCaseDetailCard({
   const assertions = Array.isArray(item.expectation?.assertions) ? item.expectation.assertions : [];
   elements.push(div('断言：'));
   assertions.forEach((assertion, index) => {
+    const expected = clip(assertion.expected, 160);
     elements.push(div(
-      `${index + 1}. ${clip(assertion.assertion_id, 40)}：${clip(assertion.description, 160)}`
-      + `（预期：${clip(assertion.expected, 160)}）`,
+      `${index + 1}. ${clip(assertion.description, 120)}${expected ? `：${expected}` : ''}`,
     ));
   });
   const anchors = Array.isArray(item.source_anchors) ? item.source_anchors : [];
   if (anchors.length) {
-    elements.push(div(`来源：${anchors.map((anchor) => `${clip(anchor.section_id, 40)}@${clip(anchor.locator, 40)}`).join('；')}`));
+    const labels = [...new Set(anchors.map((anchor) => sourceLabel(anchor, documentName)))];
+    elements.push(div(`来源：${labels.slice(0, 6).join('；')}`));
   }
   if (errorCode) elements.push(div(`上次操作失败：${clip(errorCode, 60)}`));
 
@@ -364,7 +380,7 @@ export function buildCaseDetailCard({
 
   return cardShell({
     title: 'M1 用例审核',
-    subtitle: `${caseLabel(item)} · ${clip(item.case_id, 40)}`,
+    subtitle: `${caseLabel(item)} · 第 ${caseIndex} 条`,
     template: CASE_TEMPLATES[status] ?? 'blue',
     summary: `M1 用例审核 · ${caseTitle(item)}`,
     elements,
@@ -412,7 +428,7 @@ export function buildResultPromptCard({ analysis, runId, revision = 0, caseId, p
     div('断言清单：'),
   ];
   assertions.forEach((assertion, index) => {
-    elements.push(div(`${index + 1}. ${clip(assertion.assertion_id, 40)}：${clip(assertion.description, 120)}`));
+    elements.push(div(`${index + 1}. ${clip(assertion.description, 120)}`));
   });
   elements.push(buttonRow([
     actionButton('返回详情', actionValue('detail', { runId, revision, page, caseId })),

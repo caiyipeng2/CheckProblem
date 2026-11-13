@@ -189,7 +189,7 @@ test('the case list stays inside the card budget with many cases', () => {
 });
 
 test('the case detail shows steps, assertions and review buttons', () => {
-  const card = buildCaseDetailCard({ analysis: REVIEW_ANALYSIS, runId: 'run-1', revision: 4, caseId: 'case-1' });
+  const card = buildCaseDetailCard({ analysis: REVIEW_ANALYSIS, runId: 'run-1', revision: 4, caseId: 'case-1', documentName: '转生' });
   const text = JSON.stringify(card);
 
   assert.match(text, /打开商店/);
@@ -198,7 +198,11 @@ test('the case detail shows steps, assertions and review buttons', () => {
   assert.match(text, /点击商店/);
   assert.match(text, /商店打开/);
   assert.match(text, /显示商品列表/);
-  assert.match(text, /section-1/);
+  assert.match(text, /转生文档3行/);
+  assert.equal(text.includes('section-1'), false);
+  assert.equal(text.includes('assert-1'), false);
+  assert.match(text, /编号：1/);
+  assert.match(text, /第 1 条/);
   for (const action of ['approve', 'changes_requested', 'reject', 'result', 'list']) {
     assert.equal(text.includes(`"action":"${action}"`), true, action);
   }
@@ -232,8 +236,10 @@ test('the result prompt lists assertion ids and the reply format', () => {
   const card = buildResultPromptCard({ analysis: REVIEW_ANALYSIS, runId: 'run-1', revision: 5, caseId: 'case-1' });
   const text = JSON.stringify(card);
 
-  assert.match(text, /assert-1/);
-  assert.match(text, /assert-2/);
+  assert.match(text, /商店打开/);
+  assert.match(text, /金币显示/);
+  assert.equal(text.includes('assert-1'), false);
+  assert.equal(text.includes('assert-2'), false);
   assert.match(text, /PASS/);
   assert.match(text, /FAIL/);
   assert.match(text, /证据/);

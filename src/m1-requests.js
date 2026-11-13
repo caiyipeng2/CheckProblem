@@ -478,6 +478,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     const card = value.action === 'detail'
       ? buildCaseDetailCard({
         analysis, runId: run.runId, revision: run.revision, caseId: value.caseId, page: value.page,
+        documentName: run.file?.fileName ?? '',
       })
       : buildCaseListCard({ analysis, runId: run.runId, revision: run.revision, page: value.page });
     if (card !== null) await refreshCard(run.cardMessageId, card);
@@ -499,6 +500,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     if (current.review_status === 'REJECTED' && decision !== 'rejected') {
       const card = buildCaseDetailCard({
         analysis, runId, revision: run.revision, caseId, errorCode: 'M1_CASE_TERMINAL',
+        documentName: run.file?.fileName ?? '',
       });
       if (card !== null) await refreshCard(run.cardMessageId, card);
       return;
@@ -512,6 +514,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     if (!reviewed.ok) {
       const card = buildCaseDetailCard({
         analysis, runId, revision: run.revision, caseId, errorCode: reviewed.code,
+        documentName: run.file?.fileName ?? '',
       });
       if (card !== null) await refreshCard(run.cardMessageId, card);
       return;
@@ -523,6 +526,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     } catch {
       const card = buildCaseDetailCard({
         analysis, runId, revision: run.revision, caseId, errorCode: 'M1_OUTPUT_INVALID',
+        documentName: run.file?.fileName ?? '',
       });
       if (card !== null) await refreshCard(run.cardMessageId, card);
       return;
@@ -540,7 +544,9 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     });
     await refreshDoc(runId);
     const final = store.get(runId);
-    const card = buildCaseDetailCard({ analysis: updated, runId, revision: final.revision, caseId });
+    const card = buildCaseDetailCard({
+      analysis: updated, runId, revision: final.revision, caseId, documentName: final.file?.fileName ?? '',
+    });
     if (card !== null) await refreshCard(final.cardMessageId, card);
     logLine('info', `m1 run ${runId} case ${caseId} ${decision}`);
   }
@@ -650,7 +656,9 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     });
     await refreshDoc(runId);
     const final = store.get(runId);
-    const card = buildCaseDetailCard({ analysis: updated, runId, revision: final.revision, caseId });
+    const card = buildCaseDetailCard({
+      analysis: updated, runId, revision: final.revision, caseId, documentName: final.file?.fileName ?? '',
+    });
     if (card !== null) await refreshCard(final.cardMessageId, card);
     await notify(replyId, `结果已登记：${parsed.decision}`);
     return true;

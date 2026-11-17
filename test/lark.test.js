@@ -690,3 +690,14 @@ test('document titles and search queries neutralize cmd expansion characters', a
   await createLark({ run: searched.run }).searchDocuments({ query: '100%FOO%"x' });
   assert.equal(flag(searched.calls[0].args, '--query'), '100 FOO x');
 });
+
+test('recall withdraws a message with the identity that sent it', async () => {
+  const { calls, run } = capture(() => envelope({}));
+  await createLark({ run, botReplies: true }).recall('om_1');
+
+  assert.deepEqual(calls[0].args, ['api', 'DELETE', '/open-apis/im/v1/messages/om_1', '--as', 'bot', '--json']);
+
+  const legacy = capture(() => envelope({}));
+  await createLark({ run: legacy.run }).recall('om_2');
+  assert.deepEqual(legacy.calls[0].args, ['api', 'DELETE', '/open-apis/im/v1/messages/om_2', '--as', 'user', '--json']);
+});

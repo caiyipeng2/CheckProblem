@@ -100,6 +100,7 @@ function m1Stub({ handled = [] } = {}) {
 function harness(overrides = {}) {
   const { configOverrides = {}, ...engineOverrides } = overrides;
   const replies = [];
+  const recalled = [];
   const saves = [];
   const logs = { info: [], warn: [], error: [] };
   const calls = { list: [], prompts: [], sync: 0 };
@@ -132,6 +133,9 @@ function harness(overrides = {}) {
       replies.push({ id, text });
       return { messageId: `om_r${replies.length}` };
     },
+    recall: async (messageId) => {
+      recalled.push(messageId);
+    },
     getSenderName: async () => '运营A',
   };
 
@@ -162,6 +166,7 @@ function harness(overrides = {}) {
     engine,
     state,
     replies,
+    recalled,
     saves,
     logs,
     calls,
@@ -371,6 +376,7 @@ test('an analysis failure replies with the reason and clears the job', async () 
   const last = h.replies.at(-1);
   assert.equal(last.id, 'om_1');
   assert.match(last.text, /^分析失败：codex exec failed \(exit 1\): boom$/);
+  assert.deepEqual(h.recalled, ['om_r1'], 'the failure notice is withdrawn after sending');
   assert.ok(h.logs.error.some((line) => /analysis failed/.test(line)));
   assert.deepEqual(h.state.lastSeen, { createTimeMs: NOW + 100, messageId: 'om_2' });
 });

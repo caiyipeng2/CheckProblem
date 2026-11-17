@@ -160,6 +160,22 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
       );
     },
 
+    // Withdraw a message this service just posted. Card mode posts as the app,
+    // legacy mode as the signed-in user, so the recall must use the same
+    // identity; Feishu only lets the sender recall its own message.
+    async recall(messageId) {
+      const safeMessageId = requireSafeId('messageId', messageId);
+      if (dryRun) {
+        log?.info?.(`[dry-run] recall ${safeMessageId}`);
+        return;
+      }
+      await call(
+        ['api', 'DELETE', `${MESSAGES_PATH}/${safeMessageId}`],
+        undefined,
+        botReplies ? BOT_IDENTITY : IDENTITY,
+      );
+    },
+
     async sendCard(chatId, card) {
       const safeChatId = requireSafeId('chatId', chatId);
       const content = cardContent(card);

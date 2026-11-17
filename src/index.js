@@ -402,7 +402,16 @@ export function createEngine({
       const message = err instanceof Error ? err.message : String(err);
       log?.error?.(`analysis failed for ${triggerMessageId}: ${message}`);
       await cards?.finish(job, 'failed');
-      await lark.reply(triggerMessageId, `分析失败：${message.slice(0, 200)}`);
+      const notice = await lark.reply(triggerMessageId, `分析失败：${message.slice(0, 200)}`);
+      // The failed card keeps the state for the operator; the error text would
+      // otherwise stay in the group, so withdraw it right after sending.
+      if (notice?.messageId && typeof lark.recall === 'function') {
+        try {
+          await lark.recall(notice.messageId);
+        } catch (recallError) {
+          log?.warn?.(`could not recall failure notice: ${recallError?.message ?? recallError}`);
+        }
+      }
     } finally {
       clearImages(imagesDir);
       // Only this job may clear the slot in the state file: a finished analysis

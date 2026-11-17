@@ -79,7 +79,7 @@ node bin/checkproblem.js --config D:\path\config.local.json
 
 ## 常见故障
 
-先看 `logs/app-*.log` 最后几行。群里的 `分析失败：…` 只截取错误信息前 200 字，完整原因在日志的 `analysis failed for <message_id>: …` 一行。
+先看 `logs/app-*.log` 最后几行。分析失败的群提示消息会在发送后立即撤回；卡片保留「查询失败」状态，完整原因只在日志的 `analysis failed for <message_id>: …` 一行。下表按这条日志定位。
 
 | 现象 | 原因 | 处理 |
 |---|---|---|

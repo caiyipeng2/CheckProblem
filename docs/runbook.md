@@ -142,7 +142,7 @@ node bin/checkproblem.js --config D:\path\config.local.json
 
 ## 提 TAPD 缺陷单
 
-「查询完成」的卡片底部会多一个「提交 TAPD 缺陷单」按钮；只有 `tapd.workspaces` 里配了该项目的 workspace 才会出现。按钮不会自动建单，也不会上传截图（只留飞书群消息 ID 与张数）。
+分析完成后，机器人会另发一张「查询完成」卡：卡内包含项目/分支、原问题、分析全文和「提交 TAPD 缺陷单」按钮；原确认卡更新为「查询完成，分析结果与提单入口见下方完成卡」并移除按钮。只有 `tapd.workspaces` 里配了该项目的 workspace 才会出现提单按钮。按钮不会自动建单；提交时会把聊天截图上传到 TAPD，上传失败只保留张数说明。
 
 配置在 `config.json` 的 `tapd` 块（与 `chatId` 同级，完整示例见 `config.example.json`）：
 

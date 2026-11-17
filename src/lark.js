@@ -31,6 +31,16 @@ function requireSafeId(field, value) {
   throw new LarkError(`invalid ${field}: ${String(value).slice(0, 40)}`);
 }
 
+// Free text (titles, search queries) becomes one argv token. cmd.exe expands
+// %VAR% even inside quotes and the runner refuses `"`, so neither may pass.
+function safeArgText(value, max) {
+  return String(value ?? '')
+    .replace(/["%\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max);
+}
+
 // A failed call still prints its failure envelope on stdout, so stdout is
 // always the primary signal; stderr only matters when stdout is empty.
 function parseEnvelope(stdout) {
@@ -222,14 +232,15 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
     // M1 documents always use Markdown + stdin: the body can be long and may
     // contain characters that do not belong in one argv.
     async createDocument({ title, content, folderToken = '', format = 'markdown' }) {
-      if (typeof title !== 'string' || title.trim() === '') throw new LarkError('invalid document title');
+      const safeTitle = safeArgText(title, 200);
+      if (safeTitle === '') throw new LarkError('invalid document title');
       if (typeof content !== 'string' || content === '') throw new LarkError('invalid document content');
       if (dryRun) {
-        log?.info?.(`[dry-run] createDocument ${title.trim().slice(0, 80)}`);
+        log?.info?.(`[dry-run] createDocument ${safeTitle.slice(0, 80)}`);
         return { documentId: '', url: '' };
       }
       const args = [
-        'docs', '+create', '--title', title.trim().slice(0, 200),
+        'docs', '+create', '--title', safeTitle,
         '--content', '-', '--doc-format', format === 'xml' ? 'xml' : 'markdown',
       ];
       if (folderToken !== '') args.push('--parent-token', requireSafeId('folderToken', folderToken));
@@ -272,7 +283,9 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
           'drive', '+download', '--file-token', safeToken, '--output', outputPath, '--overwrite',
         ]);
         return {
-          path: typeof data.saved_path === 'string' ? data.saved_path : outputPath,
+          path: typeof data.saved_path === 'string' && data.saved_path !== ''
+            ? data.saved_path
+            : (typeof data.output_path === 'string' && data.output_path !== '' ? data.output_path : outputPath),
           size: Number.isFinite(data.size_bytes) ? data.size_bytes : 0,
         };
       } catch {
@@ -283,7 +296,11 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
           '--output', outputPath, '--if-exists', 'overwrite',
         ]);
         return {
-          path: typeof preview.saved_path === 'string' ? preview.saved_path : outputPath,
+          path: typeof preview.saved_path === 'string' && preview.saved_path !== ''
+            ? preview.saved_path
+            : (typeof preview.output_path === 'string' && preview.output_path !== ''
+              ? preview.output_path
+              : outputPath),
           size: Number.isFinite(preview.size_bytes) ? preview.size_bytes : 0,
         };
       }
@@ -361,7 +378,7 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
     },
 
     async searchDocuments({ query, pageSize = 10 }) {
-      const text = typeof query === 'string' ? query.trim() : '';
+      const text = safeArgText(query, 200);
       if (text === '') return [];
       const size = Math.min(Math.max(Number(pageSize) || 10, 1), 20);
       const data = await call(['docs', '+search', '--query', text, '--page-size', String(size)]);

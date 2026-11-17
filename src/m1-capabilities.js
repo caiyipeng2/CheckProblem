@@ -11,6 +11,7 @@ export const M1_CLI_COMMANDS = [
   'record-m1-result',
   'report-m1-gaps',
   'promote-m1',
+  'describe-media',
 ];
 
 export const M1_CAPABILITIES = [
@@ -31,16 +32,18 @@ export const M1_CAPABILITIES = [
   {
     id: 'analyze-rules',
     command: 'analyze-m1',
-    entry: 'M1规则分析',
-    actions: ['analyze_rules'],
+    entry: 'M1规则分析（未接入）',
+    actions: [],
     test: 'test/m1-bridge.test.js',
+    wired: false,
   },
   {
     id: 'import',
     command: 'import-m1',
-    entry: 'M1导入',
-    actions: ['import'],
+    entry: 'M1导入（未接入）',
+    actions: [],
     test: 'test/m1-bridge.test.js',
+    wired: false,
   },
   {
     id: 'review',
@@ -69,6 +72,13 @@ export const M1_CAPABILITIES = [
     entry: '卡片 [M0交接]',
     actions: ['handoff'],
     test: 'test/m1-requests.test.js',
+  },
+  {
+    id: 'media-describe',
+    command: 'describe-media',
+    entry: '文档内嵌视频自动抽帧描述',
+    actions: ['video'],
+    test: 'test/m1-bridge.test.js',
   },
 ];
 
@@ -103,6 +113,9 @@ export function validateCapabilities(rows = M1_CAPABILITIES, commands = M1_CLI_C
     }
     if (!Array.isArray(row.actions)) {
       problems.push(`row ${String(row.id)} has no actions array`);
+    }
+    if (row.wired === false && Array.isArray(row.actions) && row.actions.length > 0) {
+      problems.push(`row ${String(row.id)} is marked unwired but lists actions`);
     }
     if (typeof row.test !== 'string' || !row.test.endsWith('.test.js')) {
       problems.push(`row ${String(row.id)} has no test mapping`);

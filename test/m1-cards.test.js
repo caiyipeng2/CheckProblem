@@ -439,3 +439,21 @@ test('the analysis card says when the document is not synced', () => {
 
   assert.match(JSON.stringify(card), /文档未同步/);
 });
+
+test('the analysis card reports what enrichment fetched and what it missed', () => {
+  const card = buildAnalysisCard({
+    status: 'drafted',
+    file: { fileName: '需求.docx', bytes: 1 },
+    summary: { counts: { cases: 1 } },
+    runId: 'run-1',
+    revision: 1,
+    enrichment: {
+      tables: 2, images: 3, whiteboards: 1, sheets: 2, attachments: 1, videos: 0, linkedDocs: 2, unread: 4,
+    },
+  });
+  const text = JSON.stringify(card);
+
+  assert.match(text, /抓取：表格 2/);
+  assert.match(text, /图片 3/);
+  assert.match(text, /未读取 4/);
+});

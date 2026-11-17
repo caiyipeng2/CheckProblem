@@ -17,6 +17,7 @@ test('the command list is the exact M1 CLI surface', () => {
     'record-m1-result',
     'report-m1-gaps',
     'promote-m1',
+    'describe-media',
   ]);
 });
 
@@ -41,7 +42,15 @@ test('missing command coverage is reported', () => {
     'record-m1-result',
     'report-m1-gaps',
     'promote-m1',
+    'describe-media',
   ]);
+});
+
+test('unwired commands are marked instead of claiming a bot entry', () => {
+  const planned = M1_CAPABILITIES.filter((row) => row.wired === false);
+
+  assert.deepEqual(planned.map((row) => row.command), ['analyze-m1', 'import-m1']);
+  assert.deepEqual(planned.flatMap((row) => row.actions), []);
 });
 
 test('duplicate, unknown and incomplete rows are reported', () => {

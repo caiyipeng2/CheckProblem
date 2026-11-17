@@ -28,8 +28,14 @@ export function extractPlainText(msg) {
       : Object.values(data).flatMap((locale) => locale?.content ?? []);
     return blocks
       .flat()
-      .filter((node) => node?.tag === 'text' || node?.tag === 'md')
-      .map((node) => node.text ?? '')
+      .filter((node) => node?.tag === 'text' || node?.tag === 'md' || node?.tag === 'a')
+      .map((node) => {
+        if (node.tag !== 'a') return node.text ?? '';
+        // A rich-text hyperlink keeps the URL in `href`; without it a document
+        // link pasted as a label is invisible to the intent router.
+        const href = typeof node.href === 'string' ? node.href : '';
+        return `${node.text ?? ''}${href === '' ? '' : ` ${href}`}`;
+      })
       .join('');
   }
   return '';

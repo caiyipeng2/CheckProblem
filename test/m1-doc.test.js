@@ -67,8 +67,8 @@ const settings = (extra = {}) => ({ enabled: true, folderToken: '', ledgerTitle:
 
 test('the document title is human readable and carries no analysis id', () => {
   assert.equal(
-    analysisDocTitle({ fileName: '**1. 版本控制**', at: new Date(2026, 10, 13, 10, 42).getTime() }),
-    'M1 需求分析｜1. 版本控制｜2026-11-13 10:42',
+    analysisDocTitle({ fileName: '**1. 版本控制**', at: new Date(2026, 10, 13, 10, 42, 7).getTime() }),
+    'M1 需求分析｜1. 版本控制｜2026-11-13 10:42:07',
   );
 });
 

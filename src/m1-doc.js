@@ -44,7 +44,9 @@ function clip(value, max) {
 function cleanName(value) {
   return clip(String(value ?? '')
     .replace(/^#+\s*/, '')
-    .replace(/[*_`~]/g, '')
+    .replace(/[*_`~"]/g, '')
+    .replace(/%/g, ' ')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim(), 60);
 }
@@ -57,6 +59,15 @@ function formatTime(value) {
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return '';
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+// The title is also the recovery key, so it must not collide for two analyses
+// of the same file; seconds keep it unique while staying human readable.
+function formatTitleTime(value) {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
+    + `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 function timeLabel(value) {
@@ -157,7 +168,7 @@ function sortedRisks(risks) {
 
 export function analysisDocTitle({ fileName, at = Date.now() } = {}) {
   const name = cleanName(fileName) || '未命名文件';
-  return `M1 需求分析｜${name}｜${formatTime(at)}`;
+  return `M1 需求分析｜${name}｜${formatTitleTime(at)}`;
 }
 
 export function renderAnalysisDoc({ run, analysis, gap, now = Date.now() } = {}) {
@@ -418,7 +429,7 @@ export function createM1Doc({ settings, dir, lark, clock = () => Date.now(), log
     }
   }
 
-  async function upsertLedger({ projectId, projectName, entry } = {}) {
+  async function upsertLedgerNow({ projectId, projectName, entry } = {}) {
     if (!enabled) return undefined;
     const key = typeof projectId === 'string' && projectId !== '' ? projectId : 'default';
     const ledger = loadLedger();
@@ -450,6 +461,15 @@ export function createM1Doc({ settings, dir, lark, clock = () => Date.now(), log
     ledger.projects[key] = record;
     saveLedger(ledger);
     return record;
+  }
+
+  // The ledger file is read-modified-written across network awaits; serialize
+  // updates so two milestones cannot overwrite each other's row.
+  let ledgerChain = Promise.resolve();
+  function upsertLedger(args) {
+    const run = ledgerChain.then(() => upsertLedgerNow(args));
+    ledgerChain = run.then(() => {}, () => {});
+    return run;
   }
 
   return { createDoc, updateDoc, upsertLedger, findDoc };

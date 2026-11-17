@@ -928,3 +928,23 @@ test('an explicit fault request with a document link still starts troubleshootin
   assert.equal(h.state.job.status, 'awaiting');
   assert.deepEqual(h.replies, [{ id: 'om_1', text: CONFIRM_PROMPT }]);
 });
+
+test('an explicit fault request with a document link is not offered to M1', async () => {
+  const m1 = m1Stub({ handled: ['om_1'] });
+  const h = harness({ m1, configOverrides: { m1: { documentHosts: ['hellowd.feishu.cn'] } } });
+  h.setBatch([msg('om_1', 100, '蔡龙 故障排查 https://hellowd.feishu.cn/docx/OCgddiDEfo9jojxG5v1cMsh5n1w')]);
+
+  await h.engine.tick();
+
+  assert.deepEqual(m1.calls.messages, []);
+  assert.equal(h.state.job.status, 'awaiting');
+});
+
+test('a document link still reaches troubleshooting when M1 is off', async () => {
+  const h = harness({ configOverrides: { m1: { documentHosts: ['hellowd.feishu.cn'] } } });
+  h.setBatch([msg('om_1', 100, '蔡龙 报错 https://hellowd.feishu.cn/docx/OCgddiDEfo9jojxG5v1cMsh5n1w')]);
+
+  await h.engine.tick();
+
+  assert.equal(h.state.job.status, 'awaiting');
+});

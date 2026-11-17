@@ -680,3 +680,13 @@ test('getDocumentMeta returns the real docx title', async () => {
   assert.equal(calls[0].args.includes('--data'), true);
   assert.match(calls[0].opts.stdin, /"doc_token":"doc_1"/);
 });
+
+test('document titles and search queries neutralize cmd expansion characters', async () => {
+  const created = capture(() => envelope({ document: { document_id: 'docx_1', url: 'u' } }));
+  await createLark({ run: created.run }).createDocument({ title: '100%FOO% "quote"', content: 'x' });
+  assert.equal(flag(created.calls[0].args, '--title'), '100 FOO quote');
+
+  const searched = capture(() => envelope({ results: [] }));
+  await createLark({ run: searched.run }).searchDocuments({ query: '100%FOO%"x' });
+  assert.equal(flag(searched.calls[0].args, '--query'), '100 FOO x');
+});

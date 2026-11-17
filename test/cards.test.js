@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildQueryCard } from '../src/cards.js';
+import { buildQueryCard, buildResultCard } from '../src/cards.js';
 
 const projects = [{ id: 'weapon', name: '武器店', branch: 'master' }];
 const job = {
@@ -179,4 +179,27 @@ test('the TAPD button never breaks the 30 KiB card limit', () => {
     tapd: tapdEntry,
   });
   assert.ok(Buffer.byteLength(JSON.stringify(card)) <= 30 * 1024);
+});
+
+test('the result card carries the answer and the TAPD button in one message', () => {
+  const card = buildResultCard({
+    job: {
+      requestId: 'req-1',
+      revision: 2,
+      projectId: 'weapon',
+      branch: 'master',
+      question: '奖励没到账',
+      provenance: 'master@abc1234',
+      resultText: '【结论】配置缺失\n【建议】补配置。',
+    },
+    projects: [{ id: 'weapon', name: '武器店' }],
+    tapd: { workspaceId: '59180547' },
+  });
+  const json = JSON.stringify(card);
+
+  assert.match(json, /【结论】配置缺失/);
+  assert.match(json, /【建议】补配置/);
+  assert.equal(json.includes('"action":"tapd"'), true);
+  assert.equal(json.includes('"action":"start"'), false);
+  assert.match(json, /武器店 · master/);
 });

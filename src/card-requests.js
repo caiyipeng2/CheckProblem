@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { buildBranchOptions, buildQueryCard } from './cards.js';
+import { buildBranchOptions, buildQueryCard, buildResultCard } from './cards.js';
 import { matchProject } from './projects.js';
 import { buildBugPayload } from './tapd.js';
 import { clearImages, collectImages, imageDirFor } from './images.js';
@@ -75,6 +75,62 @@ export function createCardRequests({
     if (state.job?.requestId === job.requestId) state.job = null;
     saveState(state);
     await retryTerminalUpdates();
+  }
+
+  // Completion sends a fresh card under the result instead of patching the old
+  // confirmation card: a long analysis leaves that card far above, and the
+  // operator expects the answer and the TAPD button in one place.
+  async function finishWithResult(job, { resultText, analysis, provenance, confirmer } = {}) {
+    if (!job.card) {
+      await lark.reply(job.triggerMessageId, resultText);
+      return undefined;
+    }
+    const completed = {
+      ...job,
+      status: 'completed',
+      note: '',
+      branches: job.branch ? [job.branch] : [],
+      branchPage: 0,
+      analysis: analysis ?? job.analysis,
+      resultText,
+      provenance: provenance ?? job.provenance,
+      confirmer: confirmer ?? job.confirmer,
+    };
+    let sent;
+    try {
+      sent = await lark.replyCard(completed.triggerMessageId, buildResultCard({
+        job: completed, projects: config.projects, tapd: entryFor(completed.projectId),
+      }));
+    } catch (err) {
+      log?.warn?.(`result card failed: ${err?.message ?? err}`);
+    }
+    const resultCardId = typeof sent?.messageId === 'string' ? sent.messageId : '';
+    if (resultCardId === '') {
+      // Never lose the answer because the card could not be sent.
+      await lark.reply(completed.triggerMessageId, resultText);
+      await finish(job, 'completed');
+      return undefined;
+    }
+
+    completed.promptMessageId = resultCardId;
+    const report = rememberReport(completed);
+    // Close the old confirmation card: no second TAPD button, and it points at
+    // the result card below.
+    const closed = {
+      ...job,
+      status: 'completed',
+      superseded: true,
+      note: '',
+      branches: job.branch ? [job.branch] : [],
+      branchPage: 0,
+    };
+    const pending = { messageId: job.promptMessageId, card: card(closed) };
+    state.cardUpdates = (state.cardUpdates ?? []).filter((item) => item.messageId !== pending.messageId);
+    state.cardUpdates.push(pending);
+    if (state.job?.requestId === job.requestId) state.job = null;
+    saveState(state);
+    await retryTerminalUpdates();
+    return report;
   }
 
   function trackStart(done) {
@@ -371,5 +427,5 @@ export function createCardRequests({
     }
   }
 
-  return { create, enqueue, processPending, update, finish, whenIdle };
+  return { create, enqueue, processPending, update, finish, finishWithResult, whenIdle };
 }

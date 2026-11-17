@@ -33,6 +33,7 @@ export function buildBranchOptions(job) {
 
 export function buildQueryCard({ job, projects, tapd = null }) {
   const active = job.status === 'awaiting';
+  const superseded = job.superseded === true;
   const callback = (action, extra) => [{
     type: 'callback', value: { requestId: job.requestId, revision: job.revision, action, ...extra },
   }];
@@ -58,11 +59,13 @@ export function buildQueryCard({ job, projects, tapd = null }) {
     ? `选择变更会同步给所有成员。请等卡片刷新后再开始；${Math.ceil((job.timeoutSec ?? 600) / 60)} 分钟内有效。`
     : job.status === 'running'
       ? '正在获取所选分支最新远端代码，请勿重复提交。'
-      : job.status === 'completed'
-        ? '查询完成，分析已发回群里；如需继续排查请发新消息。'
-        : '此请求已关闭，请通过新消息发起下一次查询。');
+      : superseded
+        ? '查询完成，分析结果与提单入口见下方完成卡。'
+        : job.status === 'completed'
+          ? '查询完成，分析已发回群里；如需继续排查请发新消息。'
+          : '此请求已关闭，请通过新消息发起下一次查询。');
   const submitted = job.tapd?.status === 'done' ? job.tapd : null;
-  const showTapd = Boolean(tapd) && job.status === 'completed' && !submitted;
+  const showTapd = Boolean(tapd) && job.status === 'completed' && !superseded && !submitted;
   const tapdRow = showTapd ? row([column([{
     tag: 'button',
     name: 'tapd',
@@ -131,5 +134,75 @@ export function buildQueryCard({ job, projects, tapd = null }) {
     },
   };
   if (Buffer.byteLength(JSON.stringify(card)) > 30 * 1024) throw new Error('卡片内容超过 30 KiB');
+  return card;
+}
+
+// The answer and the TAPD entry live in one message: the old confirmation card
+// is far above by the time a long analysis finishes, so a card patched in place
+// would separate the result from the filing button.
+export function buildResultCard({ job, projects, tapd = null } = {}) {
+  const callback = (action) => [{
+    type: 'callback', value: { requestId: job.requestId, revision: job.revision, action },
+  }];
+  const selectedProject = projects.find((item) => item.id === job.projectId);
+  const submitted = job.tapd?.status === 'done' ? job.tapd : null;
+  const showTapd = Boolean(tapd) && !submitted;
+  const tapdRow = showTapd ? row([column([{
+    tag: 'button',
+    name: 'tapd',
+    text: plain(job.tapd?.status === 'submitting'
+      ? '提交中…'
+      : job.tapd?.status === 'failed' ? '重试提交 TAPD 缺陷单' : '提交 TAPD 缺陷单'),
+    type: 'default',
+    width: 'fill',
+    disabled: job.tapd?.status === 'submitting',
+    behaviors: callback('tapd'),
+  }])]) : null;
+  const tapdNote = job.tapd?.status === 'failed'
+    ? job.tapd.unsent === true
+      ? text(`未提交：${String(job.tapd.error).slice(0, 200)}（没有向 TAPD 发出请求，可直接重试）`)
+      : text(`TAPD 提单失败：${String(job.tapd.error).slice(0, 200)}\n提交结果可能未知：若上一次请求已发出，请先在 TAPD 确认没有重复单再重试。`)
+    : job.tapd?.status === 'submitting'
+      ? text('若服务已重启，请先在 TAPD 确认是否已建单，避免重复提交。')
+      : null;
+  const result = String(job.resultText ?? job.analysis ?? '');
+
+  const build = (resultText, clipped) => {
+    const elements = [
+      text(`${selectedProject?.name ?? job.projectId ?? ''}${job.branch ? ` · ${job.branch}` : ''}`
+        + (job.provenance ? ` · ${job.provenance}` : '')),
+      { ...row([column([
+        { tag: 'markdown', content: '**原问题**' },
+        text(String(job.question ?? '').slice(0, 300)),
+      ])]), background_style: 'grey-50' },
+      { tag: 'markdown', content: '**分析结果**' },
+      text(resultText),
+      ...(clipped ? [text('（结果过长，已完成截断；完整内容见日志与归档文件）')] : []),
+      ...(tapdRow ? [tapdRow] : []),
+      ...(submitted ? [{ tag: 'markdown', content: `已提单：[TAPD ${submitted.bugId}](${submitted.url})` }] : []),
+      ...(tapdNote ? [tapdNote] : []),
+    ];
+    return {
+      schema: '2.0',
+      config: {
+        update_multi: true,
+        enable_forward: false,
+        width_mode: 'default',
+        summary: { content: '蔡龙问题查询 · 查询完成' },
+      },
+      header: {
+        title: plain('蔡龙问题查询'), template: 'blue',
+        subtitle: plain('查询完成'), icon: { tag: 'standard_icon', token: 'file-form_colorful' },
+      },
+      body: { direction: 'vertical', padding: '12px', vertical_spacing: '12px', elements },
+    };
+  };
+
+  let size = Math.min(result.length, 4000);
+  let card = build(result.slice(0, size), size < result.length);
+  while (Buffer.byteLength(JSON.stringify(card)) > 30 * 1024 && size > 500) {
+    size = Math.floor(size * 0.8);
+    card = build(result.slice(0, size), size < result.length);
+  }
   return card;
 }

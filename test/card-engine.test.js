@@ -227,7 +227,7 @@ test('project change replaces branches and a selected branch reaches sync, searc
     assert.equal(repo.branch, 'release/v2');
   }
   assert.equal(h.state.job, null);
-  assert.match(h.replies.at(-1).text, /齿轮.*release\/v2@abc1234/);
+  assert.match(JSON.stringify(h.cards.at(-1).card), /齿轮.*release\/v2@abc1234/);
   assert.ok(h.saves.some((s) => s.job?.status === 'running' && s.job.branch === 'release/v2'));
   assert.match(JSON.stringify(h.updates.at(-1).card), /查询完成/);
 });
@@ -250,7 +250,7 @@ test('card analysis prompt and reply use the selected project and synchronized p
   await h.engine.whenIdle();
   assert.match(analysisPrompt, /齿轮 · release\/v2@fedcba9876/);
   assert.doesNotMatch(analysisPrompt, /master@0000000|develop@/);
-  assert.match(h.replies.at(-1).text, /齿轮 · release\/v2@fedcba9876/);
+  assert.match(JSON.stringify(h.cards.at(-1).card), /齿轮 · release\/v2@fedcba9876/);
 });
 
 test('text confirmations cannot bypass card selection', async () => {
@@ -853,7 +853,7 @@ test('at most four screenshots are attached and a failed download never blocks t
 
   assert.equal(calls, 4, 'only the capped refs are requested');
   assert.equal(seen.images.length, 3, 'the failed download is skipped, the rest still reach the model');
-  assert.match(h.replies.at(-1).text, /查询结果/);
+  assert.match(JSON.stringify(h.cards.at(-1).card), /查询结果/);
   assert.equal(h.state.job, null);
 });
 
@@ -1128,7 +1128,7 @@ test('the running job keeps the raw analysis so the ticket can reuse it', async 
   });
   const report = await completeOneJob(h);
   assert.equal(report.analysis.includes('【复现】'), true);
-  assert.equal(h.replies.at(-1).text.includes('【复现】'), true, 'the group still sees the same answer');
+  assert.equal(JSON.stringify(h.cards.at(-1).card).includes('【复现】'), true, 'the group still sees the same answer');
 
   h.engine.enqueueCardAction({
     type: 'card.action.trigger', event_id: 'evt-tapd-9', chat_id: 'oc_test',
@@ -1296,4 +1296,45 @@ test('the requirements button opens an M1 document window', async () => {
 
   assert.deepEqual(opened, ['ou_asker']);
   assert.match(JSON.stringify(h.updates.at(-1).card), /在线文档链接/);
+});
+
+test('completion posts one result card with the answer and the TAPD button', async () => {
+  const replyCards = [];
+  const h = submittedHarness({
+    lark: {
+      replyCard: async (id, card) => {
+        const messageId = replyCards.length === 0 ? 'om_card' : 'om_result';
+        replyCards.push({ id, card, messageId });
+        return { messageId };
+      },
+    },
+    tapdClient: { createBug: async () => ({ bugId: '42', url: 'https://www.tapd.cn/bug/42' }) },
+  });
+  const report = await completeOneJob(h);
+
+  assert.equal(replyCards.length, 2, 'confirmation card + result card');
+  const resultCard = JSON.stringify(replyCards[1].card);
+  assert.match(resultCard, /分析结果/);
+  assert.match(resultCard, /【复现】/);
+  assert.equal(resultCard.includes('"action":"tapd"'), true);
+  assert.equal(resultCard.includes('"action":"start"'), false, 'no second start button');
+  assert.equal(report.promptMessageId, 'om_result');
+  const closedCard = JSON.stringify(h.updates.at(-1).card);
+  assert.match(closedCard, /见下方完成卡/);
+  assert.equal(closedCard.includes('"action":"tapd"'), false, 'the old card has no filing button');
+
+  h.engine.enqueueCardAction({
+    type: 'card.action.trigger',
+    event_id: 'evt-tapd-result',
+    chat_id: 'oc_test',
+    message_id: 'om_result',
+    operator_id: 'ou_member',
+    action_tag: 'button',
+    action_value: JSON.stringify({ action: 'tapd', requestId: report.requestId, revision: report.revision }),
+  });
+  await h.engine.tick();
+
+  assert.equal(h.state.reports[0].tapd.status, 'done');
+  assert.equal(h.updates.at(-1).id, 'om_result');
+  assert.match(JSON.stringify(h.updates.at(-1).card), /已提单：\[TAPD 42\]/);
 });

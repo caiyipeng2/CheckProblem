@@ -374,10 +374,21 @@ export function createEngine({
         maxChars: config.maxReplyChars,
       });
 
-      // The group answer is the product; the log file is an extra. Reply first,
-      // and never let a failed archive turn a delivered answer into an error
-      // reply after the fact.
-      await lark.reply(triggerMessageId, body);
+      // The group answer is the product; the log file is an extra. In card mode
+      // the answer and the TAPD button travel in one fresh completion card; the
+      // old confirmation card is closed in place. Reply first either way, and
+      // never let a failed archive turn a delivered answer into an error reply.
+      if (job.card && typeof cards?.finishWithResult === 'function') {
+        await cards.finishWithResult(job, {
+          resultText: body,
+          analysis: text,
+          provenance: analysisProvenance,
+          confirmer,
+        });
+      } else {
+        await lark.reply(triggerMessageId, body);
+        await cards?.finish(job, 'completed');
+      }
       if (truncated) {
         try {
           mkdirSync(config.paths.jobsDir, { recursive: true });
@@ -387,7 +398,6 @@ export function createEngine({
         }
       }
       log?.info?.(`analysis for ${triggerMessageId} delivered at ${provenance}`);
-      await cards?.finish(job, 'completed');
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       log?.error?.(`analysis failed for ${triggerMessageId}: ${message}`);

@@ -97,7 +97,7 @@ export function sheetToMarkdown(cells, { maxRows = 200, maxCols = 30 } = {}) {
   const rows = (Array.isArray(cells) ? cells : [])
     .slice(0, maxRows)
     .map((row) => (Array.isArray(row) ? row : []).slice(0, maxCols)
-      .map((cell) => String(cell?.value ?? cell?.text ?? '').replace(/\r?\n/g, ' ').replace(/\|/g, '\|')));
+      .map((cell) => String(cell?.value ?? cell?.text ?? '').replace(/\r?\n/g, ' ').replace(/\|/g, '\\|')));
   while (rows.length > 0 && rows.at(-1).every((value) => value === '')) rows.pop();
   if (rows.length === 0) return '';
   const width = Math.max(...rows.map((row) => row.length));
@@ -180,7 +180,7 @@ export function composeDocument({ primary, supplement = '', maxBytes = 20 * 1024
   const noteBytes = Buffer.byteLength(note);
   const prefixBytes = Buffer.byteLength(prefix);
   let headText = head;
-  while (Buffer.byteLength(headText) + prefixBytes + noteBytes > maxBytes) {
+  while (headText !== '' && Buffer.byteLength(headText) + prefixBytes + noteBytes > maxBytes) {
     headText = headText.slice(0, -1);
   }
   const budget = maxBytes - Buffer.byteLength(headText) - prefixBytes - noteBytes;

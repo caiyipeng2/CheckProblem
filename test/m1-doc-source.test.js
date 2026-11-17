@@ -54,7 +54,7 @@ test('a sheet becomes a markdown table inside the row and column caps', () => {
 
   assert.match(table, /\| 名称 \| 目标 \|/);
   assert.match(table, /百万富翁/);
-  assert.match(table, /6000\\|金币 第二行/);
+  assert.equal(table.includes('6000\\|金币 第二行'), true);
 });
 
 test('the supplement renders every asset class and the unread list', () => {
@@ -94,4 +94,10 @@ test('composition keeps the primary text and truncates an oversize supplement', 
   assert.match(cut, /# 主文档/);
   assert.match(cut, /已截断/);
   assert.ok(Buffer.byteLength(cut) <= Buffer.byteLength(primary) + 200);
+});
+
+test('an absurdly small byte budget still terminates', () => {
+  const out = composeDocument({ primary: '# 主文档\n正文', supplement: '补充', maxBytes: 1 });
+
+  assert.match(out, /已截断/);
 });

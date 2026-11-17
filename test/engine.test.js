@@ -73,7 +73,32 @@ function requirementsStub({ handled = [], flushOrder = [] } = {}) {
   };
 }
 
+// Stand-in for the M1 coordinator: the engine only owns the order in which it
+// is consulted and the workflow namespace routing.
+function m1Stub({ handled = [] } = {}) {
+  const handledIds = new Set(handled);
+  const calls = { messages: [], events: [], flush: 0, idle: 0 };
+  return {
+    calls,
+    async handleMessage(message) {
+      calls.messages.push(message.message_id);
+      return handledIds.has(message.message_id);
+    },
+    enqueue(event) {
+      calls.events.push(event);
+      return true;
+    },
+    async flush() {
+      calls.flush += 1;
+    },
+    async whenIdle() {
+      calls.idle += 1;
+    },
+  };
+}
+
 function harness(overrides = {}) {
+  const { configOverrides = {}, ...engineOverrides } = overrides;
   const replies = [];
   const saves = [];
   const logs = { info: [], warn: [], error: [] };
@@ -86,6 +111,7 @@ function harness(overrides = {}) {
     chatId: 'oc_x',
     selfOpenId: 'ou_self',
     triggerKeyword: '蔡龙',
+    fault: { keywords: ['报错', '报错日志', '崩溃', '闪退', '卡死', '卡住', '黑屏', '白屏', '进不去', '打不开', '没反应', '未到账', '没到账', '丢失', '异常', 'bug', '故障', '复现', '掉线', '支付失败', '充值失败'] },
     confirmTimeoutSec: 600,
     contextMessages: 2,
     maxReplyChars: 4000,
@@ -95,6 +121,7 @@ function harness(overrides = {}) {
       imagesDir: join(tmpdir(), 'checkproblem-images-unused'),
     },
   };
+  Object.assign(config, configOverrides);
 
   const lark = {
     listMessages: async (chatId, opts) => {
@@ -127,8 +154,8 @@ function harness(overrides = {}) {
       calls.prompts.push(prompt);
       return { text: ANALYSIS };
     },
-    retrieve: overrides.retrieve,
-    ...overrides,
+    retrieve: engineOverrides.retrieve,
+    ...engineOverrides,
   });
 
   return {
@@ -317,7 +344,7 @@ test('a failed timeout notice does not wedge the loop and a new trigger still wo
 
   failing = false;
   h.setNow(NOW + 100);
-  h.setBatch([msg('om_9', NOW + 100, '蔡龙 再查一次')]);
+  h.setBatch([msg('om_9', NOW + 100, '蔡龙 再查一次 报错')]);
   await h.engine.tick();
 
   assert.equal(h.calls.list.length, 2, 'the next tick polls normally');
@@ -354,7 +381,7 @@ test('chatter while awaiting is ignored but a later confirm in the same batch ru
   h.state.lastSeen = { createTimeMs: NOW, messageId: 'om_1' };
   h.setBatch([
     msg('om_2', NOW + 100, '这个我也遇到了'),
-    msg('om_3', NOW + 200, '蔡龙 快点看'),
+    msg('om_3', NOW + 200, '蔡龙 快点看 崩溃'),
     msg('om_4', NOW + 300, '确认', 'ou_ops'),
   ]);
 
@@ -374,7 +401,7 @@ test('a second trigger while awaiting gets the busy notice and does not replace 
   h.state.job = awaitingJob({ promptMessageId: 'om_p1' });
   h.state.lastSeen = { createTimeMs: NOW, messageId: 'om_1' };
   h.setBatch([
-    msg('om_2', NOW + 100, '蔡龙 另一个问题'),
+    msg('om_2', NOW + 100, '蔡龙 另一个问题 报错'),
     msg('om_3', NOW + 200, '随便聊聊'),
   ]);
 
@@ -396,7 +423,7 @@ test('context lines from preceding messages reach the prompt', async () => {
     msg('om_0', 100, '今天的活动出问题了', 'ou_early'),
     msg('om_1', 110, '活动奖励有点奇怪', { id: 'ou_1', name: '小明' }),
     msg('om_2', 120, '已经收到三例', 'ou_2'),
-    msg('om_3', 130, '蔡龙 帮看一下', 'ou_3'),
+    msg('om_3', 130, '蔡龙 帮看一下 报错', 'ou_3'),
   ];
   h.setBatch(batch);
 
@@ -428,7 +455,7 @@ test('an interrupted running job is reported and cleared on the first tick only'
     confirmer: null,
   };
   h.state.lastSeen = { createTimeMs: NOW, messageId: 'om_1' };
-  h.setBatch([msg('om_2', NOW + 100, '蔡龙 再查一次')]);
+  h.setBatch([msg('om_2', NOW + 100, '蔡龙 再查一次 报错')]);
 
   await h.engine.tick();
 
@@ -734,9 +761,9 @@ test('asking about 拆分需求 is a question, not a planning command', async ()
 
   await h.engine.tick();
 
-  assert.equal(h.state.job.status, 'awaiting', 'the question is not swallowed by the planning guard');
-  assert.equal(h.state.job.triggerMessageId, 'om_ask');
-  assert.deepEqual(h.replies, [{ id: 'om_ask', text: CONFIRM_PROMPT }]);
+  assert.equal(h.state.job, null, 'no job starts without a fault signal');
+  assert.equal(h.replies.length, 1);
+  assert.match(h.replies[0].text, /请说明要做什么/);
 });
 
 test('the coordinator recovery flush runs once before the first message is routed', async () => {
@@ -770,7 +797,7 @@ test('a running analysis is never replaced by a new question', async () => {
   h.setBatch([
     msg('om_1', 100, '蔡龙 奖励没到账'),
     msg('om_2', 200, '确认', 'ou_ops'),
-    msg('om_3', 300, '蔡龙 另一个问题'),
+    msg('om_3', 300, '蔡龙 另一个问题 报错'),
   ]);
   await h.engine.tick();
 
@@ -803,4 +830,101 @@ test('a live poll reports a heartbeat at most every ten minutes', async () => {
   await h.engine.tick();
   assert.equal(heartbeats(), 2);
   assert.match(h.logs.info.find((line) => line.includes('poll ok')), /cursor=\d+ job=none/);
+});
+
+test('the M1 coordinator is offered every message before the bug flow', async () => {
+  const m1 = m1Stub({ handled: ['om_1'] });
+  const h = harness({ m1 });
+  h.setBatch([msg('om_1', 100, 'M1提取')]);
+
+  await h.engine.tick();
+
+  assert.deepEqual(m1.calls.messages, ['om_1']);
+  assert.equal(h.replies.length, 0, 'the bug flow never asks for confirmation');
+  assert.equal(h.state.job, null);
+});
+
+test('a message consumed by requirements never reaches M1', async () => {
+  const requirements = requirementsStub({ handled: ['om_1'] });
+  const m1 = m1Stub({ handled: ['om_1'] });
+  const h = harness({ requirements, m1 });
+  h.setBatch([msg('om_1', 100, '拆分需求 https://x.feishu.cn/docx/abc')]);
+
+  await h.engine.tick();
+
+  assert.deepEqual(requirements.calls.messages, ['om_1']);
+  assert.deepEqual(m1.calls.messages, []);
+});
+
+test('an M1 command arriving while a question is pending is consumed, not treated as chat', async () => {
+  const m1 = m1Stub({ handled: ['om_2'] });
+  const h = harness({ m1 });
+  h.state.job = awaitingJob();
+  h.state.lastSeen = { createTimeMs: NOW, messageId: 'om_1' };
+  h.setBatch([msg('om_2', NOW + 100, 'M1提取')]);
+
+  await h.engine.tick();
+
+  assert.deepEqual(m1.calls.messages, ['om_2']);
+  assert.equal(h.state.job.status, 'awaiting');
+  assert.equal(h.replies.length, 0);
+});
+
+test('the M1 coordinator flushes once and is waited on by whenIdle', async () => {
+  const m1 = m1Stub();
+  const h = harness({ m1 });
+  h.setBatch([]);
+
+  await h.engine.tick();
+  await h.engine.whenIdle();
+
+  assert.equal(m1.calls.flush, 1);
+  assert.ok(m1.calls.idle >= 1);
+});
+
+test('only the M1 namespace is routed to the M1 coordinator', () => {
+  const m1 = m1Stub();
+  const withM1 = harness({ m1 });
+  const event = { action_value: JSON.stringify({ workflow: 'm1', action: 'review_approve' }) };
+
+  assert.equal(withM1.engine.enqueueCardAction(event), true);
+  assert.deepEqual(m1.calls.events, [event]);
+  assert.equal(
+    withM1.engine.enqueueCardAction({ action_value: JSON.stringify({ workflow: 'other', action: 'x' }) }),
+    false,
+  );
+
+  const withoutM1 = harness();
+  assert.equal(withoutM1.engine.enqueueCardAction(event), false);
+});
+
+test('an addressed message without signals asks instead of starting a job', async () => {
+  const h = harness();
+  h.setBatch([msg('om_1', 100, '蔡龙 这个怎么弄')]);
+
+  await h.engine.tick();
+
+  assert.equal(h.state.job, null);
+  assert.equal(h.replies.length, 1);
+  assert.match(h.replies[0].text, /请说明要做什么/);
+});
+
+test('a document link never starts troubleshooting', async () => {
+  const h = harness({ configOverrides: { m1: { documentHosts: ['hellowd.feishu.cn'] } } });
+  h.setBatch([msg('om_1', 100, 'https://hellowd.feishu.cn/docx/OCgddiDEfo9jojxG5v1cMsh5n1w')]);
+
+  await h.engine.tick();
+
+  assert.equal(h.state.job, null);
+  assert.equal(h.replies.length, 0);
+});
+
+test('an explicit fault request with a document link still starts troubleshooting', async () => {
+  const h = harness({ configOverrides: { m1: { documentHosts: ['hellowd.feishu.cn'] } } });
+  h.setBatch([msg('om_1', 100, '蔡龙 故障排查 https://hellowd.feishu.cn/docx/OCgddiDEfo9jojxG5v1cMsh5n1w')]);
+
+  await h.engine.tick();
+
+  assert.equal(h.state.job.status, 'awaiting');
+  assert.deepEqual(h.replies, [{ id: 'om_1', text: CONFIRM_PROMPT }]);
 });

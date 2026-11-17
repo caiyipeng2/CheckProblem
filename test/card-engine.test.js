@@ -33,11 +33,12 @@ const projects = [
 
 function harness(overrides = {}) {
   let now = 1000;
-  let batch = [message('om_question', '蔡龙 查询奖励逻辑')];
+  let batch = [message('om_question', '蔡龙 查询奖励逻辑 报错')];
   const state = overrides.state ?? initialState(0);
   const replies = [], cards = [], updates = [], calls = [], saves = [], warnings = [], downloads = [];
   const config = {
     chatId: 'oc_test', selfOpenId: 'ou_self', triggerKeyword: '蔡龙',
+    fault: { keywords: ['报错', '报错日志', '崩溃', '闪退', '卡死', '卡住', '黑屏', '白屏', '进不去', '打不开', '没反应', '未到账', '没到账', '丢失', '异常', 'bug', '故障', '复现', '掉线', '支付失败', '充值失败'] },
     confirmTimeoutSec: 600, contextMessages: 2, maxReplyChars: 4000,
     projects, defaultProjectId: 'weapon',
     paths: { jobsDir: 'unused', imagesDir: join(tmpdir(), 'checkproblem-images-unused') },
@@ -47,6 +48,7 @@ function harness(overrides = {}) {
     listMessages: async () => batch,
     reply: async (id, text) => { replies.push({ id, text }); return { messageId: 'om_text' }; },
     replyCard: async (id, card) => { cards.push({ id, card }); return { messageId: 'om_card' }; },
+    sendCard: async (chatId, card) => { cards.push({ id: 'om_intent_card', chatId, card }); return { messageId: 'om_intent_card' }; },
     updateCard: async (id, card) => { updates.push({ id, card }); },
     getSenderName: async () => '确认人',
     downloadImage: async ({ messageId, fileKey, outputPath }) => {
@@ -125,7 +127,7 @@ test('awaiting cards notify the signed-in user but never reply to application me
   await h.engine.tick();
   const bot = message('om_bot', '蔡龙自动分析', 20, 'cli_bot');
   bot.sender.sender_type = 'app';
-  const question = message('om_self', '蔡龙 再查一个问题', 30, 'ou_self');
+  const question = message('om_self', '蔡龙 再查一个问题 报错', 30, 'ou_self');
   question.sender.sender_type = 'user';
   h.setBatch([bot, question]);
   await h.engine.tick();
@@ -133,7 +135,7 @@ test('awaiting cards notify the signed-in user but never reply to application me
   assert.equal(h.cards.length, 1);
 });
 
-for (const text of ['uid：16115645 奖励未到账', '玩家反馈奖励未到账', '麻烦有时间看看奖励记录']) {
+for (const text of ['uid：16115645 奖励未到账', '玩家反馈奖励未到账', '麻烦有时间看看奖励记录 报错']) {
   test(`feedback question opens one card and waits for a button: ${text}`, async () => {
     const h = harness();
     h.setBatch([message('om_feedback', text, 20, 'ou_self')]);
@@ -159,7 +161,7 @@ test('feedback terms in bot replies never open cards or receive busy notices', a
   h.setBatch([bot]);
   await h.engine.tick();
   assert.equal(h.cards.length, 0);
-  h.setBatch([message('om_question', '蔡龙 查询奖励逻辑', 30)]);
+  h.setBatch([message('om_question', '蔡龙 查询奖励逻辑 报错', 30)]);
   await h.engine.tick();
   h.setBatch([{ ...bot, message_id: 'om_bot_later', create_time: '40' }]);
   await h.engine.tick();
@@ -194,7 +196,7 @@ test('card trigger offers project and remote branches without a text confirmatio
 
 test('a question naming another project opens the card on that project and its branch', async () => {
   const h = harness();
-  h.setBatch([message('om_gear', '蔡龙 玩家反馈：齿轮升到 5 级后面板攻击力没刷新', 20)]);
+  h.setBatch([message('om_gear', '蔡龙 玩家反馈：齿轮升到 5 级后面板攻击力没刷新 报错', 20)]);
   await h.engine.tick();
   assert.equal(h.state.job.projectId, 'gear');
   assert.equal(h.state.job.branch, 'develop');
@@ -528,7 +530,7 @@ test('a blocked analysis still polls the chat and routes requirement reviews', a
     async flush() {},
     async whenIdle() {},
   };
-  let batch = [message('om_question', '蔡龙 查询奖励逻辑', 10)];
+  let batch = [message('om_question', '蔡龙 查询奖励逻辑 报错', 10)];
   let lists = 0;
   const h = harness({
     lark: { listMessages: async () => { lists += 1; return batch; } },
@@ -707,7 +709,7 @@ test('new request cannot accept events from a previous card request', async () =
   const stale = h.event('start');
   h.engine.enqueueCardAction(h.event('cancel'));
   await h.engine.tick();
-  h.setBatch([message('om_new', '蔡龙 新问题', 30)]);
+  h.setBatch([message('om_new', '蔡龙 新问题 报错', 30)]);
   await h.engine.tick();
   h.engine.enqueueCardAction(stale);
   await h.engine.tick();
@@ -801,12 +803,12 @@ test('screenshots from the service itself never attach to a job', async (t) => {
   const h = harness();
   h.config.paths.imagesDir = join(root, 'images');
 
-  h.setBatch([message('om_question', '蔡龙 查询奖励逻辑', 10)]);
+  h.setBatch([message('om_question', '蔡龙 查询奖励逻辑 报错', 10)]);
   await h.engine.tick();
 
   const botImage = imageMessage('om_bot_img', 'img_v3_bot', 20, 'cli_bot');
   botImage.sender.sender_type = 'app';
-  h.setBatch([message('om_question', '蔡龙 查询奖励逻辑', 10), botImage]);
+  h.setBatch([message('om_question', '蔡龙 查询奖励逻辑 报错', 10), botImage]);
   await h.engine.tick();
 
   assert.deepEqual(h.state.job.images, []);
@@ -1115,7 +1117,7 @@ test('only the newest twenty completed reports are kept', async () => {
   h.state.reports = Array.from({ length: 20 }, (_, i) => ({ requestId: `old${i}`, status: 'completed' }));
   await completeOneJob(h);
   assert.equal(h.state.reports.length, 20);
-  assert.equal(h.state.reports.at(-1).question, '蔡龙 查询奖励逻辑');
+  assert.equal(h.state.reports.at(-1).question, '蔡龙 查询奖励逻辑 报错');
   assert.ok(!h.state.reports.some((item) => item.requestId === 'old0'));
 });
 
@@ -1178,7 +1180,7 @@ test('a submit carries the group screenshots into the ticket description', async
     },
   });
   // The screenshot arrives with the question, as it does in the group.
-  h.setBatch([imageMessage('om_img', 'img_v3_x', 5), message('om_question', '蔡龙 查询奖励逻辑', 10)]);
+  h.setBatch([imageMessage('om_img', 'img_v3_x', 5), message('om_question', '蔡龙 查询奖励逻辑 报错', 10)]);
   const report = await completeOneJob(h);
   assert.equal(report.images.length, 1);
 
@@ -1202,7 +1204,7 @@ test('a failed screenshot upload still files the ticket and says the image was l
       uploadImage: async () => { throw new Error('tapd: 图片上传失败（HTTP 502）'); },
     },
   });
-  h.setBatch([imageMessage('om_img2', 'img_v3_y', 5), message('om_question', '蔡龙 查询奖励逻辑', 10)]);
+  h.setBatch([imageMessage('om_img2', 'img_v3_y', 5), message('om_question', '蔡龙 查询奖励逻辑 报错', 10)]);
   const report = await completeOneJob(h);
 
   h.engine.enqueueCardAction(tapdPress(report, 'evt-tapd-img-2'));
@@ -1230,7 +1232,7 @@ test('a screenshot format TAPD does not accept is skipped, not uploaded', async 
       uploadImage: async () => { uploads += 1; return { imageSrc: '/tfl/x.png', htmlCode: '<img src="/tfl/x.png"/>' }; },
     },
   });
-  h.setBatch([imageMessage('om_img3', 'img_v3_z', 5), message('om_question', '蔡龙 查询奖励逻辑', 10)]);
+  h.setBatch([imageMessage('om_img3', 'img_v3_z', 5), message('om_question', '蔡龙 查询奖励逻辑 报错', 10)]);
   const report = await completeOneJob(h);
 
   h.engine.enqueueCardAction(tapdPress(report, 'evt-tapd-img-3'));
@@ -1239,4 +1241,59 @@ test('a screenshot format TAPD does not accept is skipped, not uploaded', async 
   assert.equal(uploads, 0, 'TAPD takes png/gif/jpg/bmp only');
   assert.equal(created.length, 1);
   assert.match(created[0].description, /本单不附带图片/);
+});
+
+test('an ambiguous addressed message sends a selection card and fault press starts a job', async () => {
+  const h = harness();
+  h.setBatch([message('om_ask', '蔡龙 这个怎么弄', 10, 'ou_asker')]);
+
+  await h.engine.tick();
+
+  assert.equal(h.state.job, null);
+  assert.equal(h.cards.length, 1);
+  assert.match(JSON.stringify(h.cards[0].card), /intent_fault/);
+
+  const press = {
+    type: 'card.action.trigger',
+    chat_id: 'oc_test',
+    message_id: 'om_intent_card',
+    operator_id: 'ou_asker',
+    action_value: JSON.stringify({
+      workflow: 'intent', action: 'fault', originMessageId: 'om_ask', chatId: 'oc_test',
+    }),
+  };
+  assert.equal(h.engine.enqueueCardAction(press), true);
+  await h.engine.whenIdle();
+
+  assert.ok(h.state.job);
+  assert.equal(h.state.job.triggerMessageId, 'om_ask');
+});
+
+test('the requirements button opens an M1 document window', async () => {
+  const opened = [];
+  const h = harness({
+    engine: {
+      m1: {
+        async handleMessage() { return false; },
+        openWindow(actor) { opened.push(actor); return { ok: true, mode: 'analyze' }; },
+      },
+    },
+  });
+  h.setBatch([message('om_ask', '蔡龙 这个怎么弄', 10, 'ou_asker')]);
+  await h.engine.tick();
+
+  const press = {
+    type: 'card.action.trigger',
+    chat_id: 'oc_test',
+    message_id: 'om_intent_card',
+    operator_id: 'ou_asker',
+    action_value: JSON.stringify({
+      workflow: 'intent', action: 'requirements', originMessageId: 'om_ask', chatId: 'oc_test',
+    }),
+  };
+  assert.equal(h.engine.enqueueCardAction(press), true);
+  await h.engine.whenIdle();
+
+  assert.deepEqual(opened, ['ou_asker']);
+  assert.match(JSON.stringify(h.updates.at(-1).card), /在线文档链接/);
 });

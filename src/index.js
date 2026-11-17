@@ -17,6 +17,8 @@ import {
   CONFIRM_PROMPT, TIMEOUT_NOTICE, CANCELLED_NOTICE, BUSY_NOTICE, WORK_BUSY_NOTICE, clipForReply,
 } from './reply.js';
 import { createCardRequests } from './card-requests.js';
+import { buildIntentCard, buildIntentHelpCard, buildIntentResolvedCard } from './intent-card.js';
+import { classifyIntent } from './intent.js';
 import { clearImages, collectImages, imageDirFor, uniqueRefs } from './images.js';
 import { createWorkSlot } from './work-slot.js';
 
@@ -48,7 +50,7 @@ function contextLine(msg) {
 
 export function createEngine({
   config, lark, syncRepo, runAnalysis, state, clock, log, saveState, retrieve, listBranches,
-  tapd = null, slot = null, requirements = null,
+  tapd = null, slot = null, requirements = null, m1 = null,
 }) {
   // One heavy-work slot for the whole process: 故障排查 and 需求拆分 share it, so
   // the entry point creates it once and hands the very same object to both.
@@ -127,9 +129,148 @@ export function createEngine({
       return false;
     }
   }
+  // M1 is consulted second: its commands and file windows are disjoint from the
+  // requirement flow, and `true` means the message belongs to M1.
+  async function m1Consumed(message) {
+    if (!m1 || typeof m1.handleMessage !== 'function') return false;
+    try {
+      return (await m1.handleMessage(message)) === true;
+    } catch (err) {
+      log?.error?.(`m1 message handling failed: ${err?.message ?? err}`);
+      return false;
+    }
+  }
   let inFlight = false;
   let firstTick = true;
   let lastPollOkAt = 0;
+
+  const faultKeywords = Array.isArray(config.fault?.keywords) ? config.fault.keywords : [];
+  const documentHosts = Array.isArray(config.m1?.documentHosts) ? config.m1.documentHosts : [];
+  const intentRequests = new Map();
+  const INTENT_TTL_MS = 10 * 60 * 1000;
+  const INTENT_TEXT = '请说明要做什么：故障排查请带上报错或截图；需求分析请发在线文档链接。';
+  const intentOf = (message) => classifyIntent(message, {
+    keyword: config.triggerKeyword,
+    documentHosts,
+    faultKeywords,
+  });
+
+  async function startBugJob({ originMessageId, question, context, images }) {
+    if (state.job) {
+      await notice(originMessageId, WORK_BUSY_NOTICE);
+      return false;
+    }
+    if (cards) {
+      state.job = await cards.create({ triggerMessageId: originMessageId, question, context, images });
+    } else {
+      const prompt = await lark.reply(originMessageId, CONFIRM_PROMPT);
+      state.job = {
+        status: 'awaiting',
+        triggerMessageId: originMessageId,
+        question,
+        context,
+        images,
+        promptMessageId: prompt?.messageId ?? '',
+        expiresAt: clock() + config.confirmTimeoutSec * 1000,
+        confirmer: null,
+      };
+    }
+    saveState(state);
+    return true;
+  }
+
+  async function askIntent(message, batch) {
+    const index = batch.indexOf(message);
+    const contextMessages = batch.slice(Math.max(0, index - config.contextMessages), index);
+    const context = contextMessages.map(contextLine);
+    const images = uniqueRefs([...contextMessages, message].flatMap(imageRefsOf));
+    const question = extractPlainText(message).trim();
+
+    if (!cards) {
+      await lark.reply(message.message_id, INTENT_TEXT);
+      return;
+    }
+    const card = buildIntentCard({
+      originMessageId: message.message_id,
+      chatId: config.chatId,
+      question,
+    });
+    let sent;
+    try {
+      sent = await lark.sendCard(config.chatId, card);
+    } catch (err) {
+      log?.warn?.(`intent card failed: ${err?.message ?? err}`);
+      await lark.reply(message.message_id, INTENT_TEXT);
+      return;
+    }
+    const cardMessageId = sent?.messageId ?? '';
+    if (cardMessageId !== '') {
+      intentRequests.set(cardMessageId, {
+        originMessageId: message.message_id,
+        chatId: config.chatId,
+        actorId: senderId(message),
+        question,
+        context,
+        images,
+        expiresAt: clock() + INTENT_TTL_MS,
+      });
+    }
+  }
+
+  function parseIntentAction(event) {
+    if (event?.type !== 'card.action.trigger') return null;
+    if (typeof event.chat_id !== 'string' || typeof event.message_id !== 'string') return null;
+    if (typeof event.operator_id !== 'string') return null;
+    let value = event.action_value;
+    if (typeof value === 'string') {
+      try {
+        value = JSON.parse(value);
+      } catch {
+        return null;
+      }
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    if (value.workflow !== 'intent') return null;
+    if (value.action !== 'fault' && value.action !== 'requirements') return null;
+    return { action: value.action, chatId: event.chat_id, messageId: event.message_id, actorId: event.operator_id };
+  }
+
+  async function handleIntentEvent(event) {
+    const value = parseIntentAction(event);
+    if (value === null) return;
+    const request = intentRequests.get(value.messageId);
+    if (!request) return;
+    if (request.chatId !== value.chatId) return;
+
+    const reviewers = Array.isArray(config.m1?.reviewers) ? config.m1.reviewers : [];
+    if (value.actorId !== request.actorId && !reviewers.includes(value.actorId)) return;
+
+    if (clock() > request.expiresAt) {
+      intentRequests.delete(value.messageId);
+      await lark.updateCard(value.messageId, buildIntentResolvedCard({ action: 'expired' })).catch(() => {});
+      return;
+    }
+    intentRequests.delete(value.messageId);
+
+    if (value.action === 'fault') {
+      await lark.updateCard(value.messageId, buildIntentResolvedCard({ action: 'fault' })).catch(() => {});
+      await startBugJob({
+        originMessageId: request.originMessageId,
+        question: request.question,
+        context: request.context,
+        images: request.images,
+      });
+      return;
+    }
+
+    const opened = m1?.openWindow?.(request.actorId);
+    if (opened?.ok !== true) {
+      await lark.reply(request.originMessageId, 'M1 未启用，暂时无法进行需求分析。').catch(() => {});
+      return;
+    }
+    await lark.updateCard(value.messageId, buildIntentHelpCard({ originMessageId: request.originMessageId })).catch(() => {});
+  }
+
   // Boundary of the running tick, and whether one skipped tick has already
   // been reported for this overlap.
   let tickStartedAt = 0;
@@ -314,6 +455,13 @@ export function createEngine({
             log?.error?.(`requirement flush failed: ${err?.message ?? err}`);
           }
         }
+        if (m1) {
+          try {
+            await m1.flush?.();
+          } catch (err) {
+            log?.error?.(`m1 flush failed: ${err?.message ?? err}`);
+          }
+        }
         firstTick = false;
         // Only now may a card press start an analysis: the crash-recovery check
         // above has already run, so a live `running` job is never misread.
@@ -351,6 +499,11 @@ export function createEngine({
             saveState(state);
             continue;
           }
+          if (await m1Consumed(message)) {
+            markSeen(state, message);
+            saveState(state);
+            continue;
+          }
           // A screenshot that answers the pending question is still useful after
           // the trigger, so it joins the job until the operator starts it.
           if (attachImages(state.job, message) > 0) {
@@ -382,7 +535,7 @@ export function createEngine({
           if (
             !busyNotified &&
             !isServiceMessage(message) &&
-            hasTrigger(message, config.triggerKeyword)
+            intentOf(message).kind === 'fault'
           ) {
             busyNotified = true;
             await notice(message.message_id, BUSY_NOTICE);
@@ -410,8 +563,12 @@ export function createEngine({
           saveState(state);
           continue;
         }
+        if (await m1Consumed(message)) {
+          markSeen(state, message);
+          saveState(state);
+          continue;
+        }
         if (isServiceMessage(message)) continue;
-        if (!hasTrigger(message, config.triggerKeyword)) continue;
         if (planningCommand(message)) {
           // 拆分需求/修改拆分 never belongs to the bug-query flow, even when the
           // coordinator could not act on it (no document, sender not allowed).
@@ -419,6 +576,19 @@ export function createEngine({
           markSeen(state, message);
           saveState(state);
           continue;
+        }
+
+        const intent = intentOf(message);
+        if (intent.kind === 'none' || intent.kind === 'm1_document') {
+          // Document messages belong to M1. When M1 ignored one (unauthorized,
+          // foreign host, not whitelisted) it must never fall into troubleshooting.
+          continue;
+        }
+        if (intent.kind === 'ask') {
+          await askIntent(message, batch);
+          markSeen(state, message);
+          saveState(state);
+          return;
         }
         if (running) {
           if (!runningNotified) {
@@ -435,24 +605,15 @@ export function createEngine({
         const context = contextMessages.map(contextLine);
         const images = uniqueRefs([...contextMessages, message].flatMap(imageRefsOf));
         const question = extractPlainText(message).trim();
-        if (cards) {
-          state.job = await cards.create({ triggerMessageId: message.message_id, question, context, images });
-        } else {
-          const prompt = await lark.reply(message.message_id, CONFIRM_PROMPT);
-          state.job = {
-            status: 'awaiting',
-            triggerMessageId: message.message_id,
-            question,
-            context,
-            images,
-            promptMessageId: prompt?.messageId ?? '',
-            expiresAt: clock() + config.confirmTimeoutSec * 1000,
-            confirmer: null,
-          };
-        }
+        const started = await startBugJob({
+          originMessageId: message.message_id,
+          question,
+          context,
+          images,
+        });
         markSeen(state, message);
         saveState(state);
-        log?.info?.(`awaiting confirmation for ${message.message_id}`);
+        if (started) log?.info?.(`awaiting confirmation for ${message.message_id}`);
         return;
       }
 
@@ -474,6 +635,7 @@ export function createEngine({
       guard += 1;
       await Promise.allSettled([...runTasks]);
       await requirements?.whenIdle?.();
+      await m1?.whenIdle?.();
       await cards?.whenIdle?.();
       if (runTasks.size === 0 && !workSlot.isBusy()) return;
       await workSlot.whenIdle();
@@ -504,8 +666,17 @@ export function createEngine({
     enqueueCardAction: (event) => {
       const workflow = workflowOf(event);
       if (workflow !== null) {
-        if (workflow !== 'requirements') return false;
-        return requirements ? requirements.enqueue(event) === true : false;
+        if (workflow === 'requirements') {
+          return requirements ? requirements.enqueue(event) === true : false;
+        }
+        if (workflow === 'm1') {
+          return m1 ? m1.enqueue(event) === true : false;
+        }
+        if (workflow === 'intent') {
+          trackRun(handleIntentEvent(event));
+          return true;
+        }
+        return false;
       }
       return cards?.enqueue(event) ?? false;
     },

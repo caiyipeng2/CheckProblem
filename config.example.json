@@ -34,13 +34,95 @@
       "frequency": "必现"
     },
     "workspaces": {
-      "weapon": { "workspaceId": "59180547" },
-      "digit": { "workspaceId": "52360842", "fields": { "versionReport": "版本1" } },
+      "weapon": {
+        "workspaceId": "59180547"
+      },
+      "digit": {
+        "workspaceId": "52360842",
+        "fields": {
+          "versionReport": "版本1"
+        }
+      },
       "gear": {
         "workspaceId": "47943302",
         "tokenFile": "C:/Users/<你>/.checkproblem/tapd-gear.token",
-        "fields": { "te": "刘学;", "currentOwner": "周俊;", "cc": "彭佩;" }
+        "fields": {
+          "te": "刘学;",
+          "currentOwner": "周俊;",
+          "cc": "彭佩;"
+        }
       }
     }
+  },
+  "m1": {
+    "enabled": false,
+    "allowedSenders": [
+      "ou_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    ],
+    "reviewers": [
+      "ou_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    ],
+    "python": {
+      "executable": "python",
+      "packageRoot": "E:/Ai-Test-Agent",
+      "providerConfig": "C:/Users/<你>/.checkproblem/m1-provider.json"
+    },
+    "model": {
+      "allow": false
+    },
+    "storeDir": "state/m1",
+    "tapd": {
+      "enabled": false,
+      "workspaces": {
+        "weapon": {
+          "categoryId": -1,
+          "type": "功能测试",
+          "creator": "蔡逸鹏"
+        }
+      },
+      "defectQuery": {
+        "createdAfterDays": 30,
+        "maxPages": 3
+      }
+    },
+    "doc": {
+      "enabled": true,
+      "folderToken": "",
+      "ledgerTitle": "M1 分析台账"
+    },
+    "documentHosts": [
+      "hellowd.feishu.cn"
+    ],
+    "auto": {
+      "enabled": false,
+      "senders": [
+        "南柯",
+        "丁可"
+      ]
+    },
+    "ingest": {
+      "maxLinkedDocs": 3,
+      "maxLinkedChars": 20000,
+      "maxSheetRows": 200,
+      "maxSheetCols": 30,
+      "maxAttachments": 5,
+      "maxAttachmentBytes": 52428800,
+      "maxVideos": 2,
+      "maxVideoBytes": 104857600,
+      "framesPerVideo": 6,
+      "ffmpeg": "E:/Tools/ffmpeg-8.1.1-essentials_build/bin/ffmpeg.exe"
+    }
+  },
+  "fault": {
+    "keywords": [
+      "报错",
+      "崩溃",
+      "闪退",
+      "未到账",
+      "没到账",
+      "异常",
+      "bug",
+      "故障"
+    ]
   }
 }

@@ -211,3 +211,26 @@ test('a child that exits before reading stdin does not crash the runner', async 
   assert.equal(res.code, 0);
   assert.equal(res.stderr, '');
 });
+
+test('cwd runs the child in the requested directory', async (t) => {
+  const dir = tmpDir(t);
+
+  const res = await run(NODE, ['-e', 'console.log(process.cwd())'], { cwd: dir, timeoutMs: 30_000 });
+
+  assert.equal(res.code, 0);
+  assert.equal(res.stdout.trim().toLowerCase(), dir.toLowerCase());
+});
+
+test('env adds variables without dropping the inherited environment', async (t) => {
+  const dir = tmpDir(t);
+  const script = join(dir, 'env-probe.js');
+  writeFileSync(script, 'console.log(process.env.M1_TEST_MARKER, process.env.PATH ? "has-path" : "no-path");\n');
+
+  const res = await run(NODE, [script], {
+    env: { M1_TEST_MARKER: 'marker-ok' },
+    timeoutMs: 30_000,
+  });
+
+  assert.equal(res.code, 0);
+  assert.equal(res.stdout.trim(), 'marker-ok has-path');
+});

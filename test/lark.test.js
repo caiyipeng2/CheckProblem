@@ -395,3 +395,288 @@ test('downloadImage is suppressed under dryRun and refuses unsafe ids', async ()
   }
   assert.equal(calls.length, 0);
 });
+
+test('downloadFile saves a message file through the download shortcut', async () => {
+  const { calls, run } = capture(() => envelope({ saved_path: 'C:/tmp/req.docx', size_bytes: 2048 }));
+  const lark = createLark({ run });
+
+  const res = await lark.downloadFile({
+    messageId: 'om_1',
+    fileKey: 'file_v3_abc-123',
+    outputPath: 'C:/temp/m1/run-1-file_v3_abc-123',
+  });
+
+  assert.deepEqual(res, { path: 'C:/tmp/req.docx', size: 2048 });
+  assert.equal(calls.length, 1);
+  const { args } = calls[0];
+  assert.deepEqual(args.slice(0, 2), ['im', '+messages-resources-download']);
+  assert.equal(flag(args, '--type'), 'file');
+  assert.equal(flag(args, '--file-key'), 'file_v3_abc-123');
+  assert.equal(flag(args, '--output'), 'C:/temp/m1/run-1-file_v3_abc-123');
+});
+
+test('downloadFile is suppressed under dryRun and refuses unsafe ids', async () => {
+  const { calls, run } = capture(() => envelope({ saved_path: 'C:/tmp/x.docx' }));
+  const dry = createLark({ run, dryRun: true, log: { info() {}, warn() {} } });
+  assert.deepEqual(await dry.downloadFile({ messageId: 'om_1', fileKey: 'file_a', outputPath: 'p' }), { path: '' });
+  assert.equal(calls.length, 0);
+
+  const lark = createLark({ run });
+  for (const bad of [
+    { messageId: 'om_1; rm -rf /', fileKey: 'file_a', outputPath: 'p' },
+    { messageId: 'om_1', fileKey: 'file_a && whoami', outputPath: 'p' },
+    { messageId: 'om_1', fileKey: 'file_a', outputPath: '' },
+  ]) {
+    await assert.rejects(() => lark.downloadFile(bad), LarkError);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('sendFile sends a path relative to the configured working directory', async () => {
+  const { calls, run } = capture(() => envelope({ message_id: 'om_file' }));
+  const lark = createLark({ run, cwd: 'C:/root' });
+
+  const res = await lark.sendFile({
+    chatId: 'oc_1',
+    filePath: 'C:/root/state/m1/run-1/export/report.md',
+  });
+
+  assert.deepEqual(res, { messageId: 'om_file' });
+  assert.equal(calls.length, 1);
+  const { args } = calls[0];
+  assert.deepEqual(args.slice(0, 4), ['im', '+messages-send', '--chat-id', 'oc_1']);
+  assert.equal(flag(args, '--file'), 'state/m1/run-1/export/report.md');
+});
+
+test('sendFile refuses paths outside the working directory and is silent under dryRun', async () => {
+  const { calls, run } = capture(() => envelope({ message_id: 'om_file' }));
+
+  await assert.rejects(
+    () => createLark({ run, cwd: 'C:/root' }).sendFile({ chatId: 'oc_1', filePath: 'D:/elsewhere/report.md' }),
+    LarkError,
+  );
+  await assert.rejects(
+    () => createLark({ run, cwd: 'C:/root' }).sendFile({ chatId: 'oc_1', filePath: 'C:/root/../secret.md' }),
+    LarkError,
+  );
+  assert.equal(calls.length, 0);
+
+  const dry = createLark({ run, cwd: 'C:/root', dryRun: true, log: { info() {}, warn() {} } });
+  assert.deepEqual(await dry.sendFile({ chatId: 'oc_1', filePath: 'C:/root/a.md' }), { messageId: '' });
+  assert.equal(calls.length, 0);
+});
+
+test('createDocument sends markdown over stdin and returns the token', async () => {
+  const { calls, run } = capture(() => envelope({
+    document: { document_id: 'docx_1', url: 'https://x.feishu.cn/docx/docx_1', revision_id: 1 },
+  }));
+  const lark = createLark({ run });
+
+  const res = await lark.createDocument({
+    title: 'M1 需求分析｜需求.docx',
+    content: '# M1\n\n正文',
+    folderToken: 'fld_1',
+  });
+
+  assert.deepEqual(res, { documentId: 'docx_1', url: 'https://x.feishu.cn/docx/docx_1' });
+  const { args, opts } = calls[0];
+  assert.deepEqual(args.slice(0, 2), ['docs', '+create']);
+  assert.equal(flag(args, '--title'), 'M1 需求分析｜需求.docx');
+  assert.equal(flag(args, '--content'), '-');
+  assert.equal(flag(args, '--doc-format'), 'markdown');
+  assert.equal(flag(args, '--parent-token'), 'fld_1');
+  assert.equal(opts.stdin, '# M1\n\n正文');
+});
+
+test('createDocument defaults to my_library when no folder is configured', async () => {
+  const { calls, run } = capture(() => envelope({ document: { document_id: 'docx_1', url: 'u' } }));
+
+  await createLark({ run }).createDocument({ title: 't', content: 'c' });
+
+  assert.equal(flag(calls[0].args, '--parent-position'), 'my_library');
+  assert.equal(flag(calls[0].args, '--parent-token'), undefined);
+});
+
+test('updateDocument overwrites the whole document with markdown', async () => {
+  const { calls, run } = capture(() => envelope({ document: { document_id: 'docx_1' } }));
+
+  const res = await createLark({ run }).updateDocument({ doc: 'docx_1', content: '# 新' });
+
+  assert.deepEqual(res, { documentId: 'docx_1' });
+  const { args, opts } = calls[0];
+  assert.deepEqual(args.slice(0, 2), ['docs', '+update']);
+  assert.equal(flag(args, '--doc'), 'docx_1');
+  assert.equal(flag(args, '--command'), 'overwrite');
+  assert.equal(flag(args, '--content'), '-');
+  assert.equal(opts.stdin, '# 新');
+});
+
+test('document writes can send DocxXML instead of markdown', async () => {
+  const created = capture(() => envelope({ document: { document_id: 'docx_1', url: 'u' } }));
+  await createLark({ run: created.run }).createDocument({
+    title: 't', content: '<p>x</p>', format: 'xml',
+  });
+  assert.equal(flag(created.calls[0].args, '--doc-format'), 'xml');
+  assert.equal(created.calls[0].opts.stdin, '<p>x</p>');
+
+  const updated = capture(() => envelope({ document: { document_id: 'docx_1' } }));
+  await createLark({ run: updated.run }).updateDocument({ doc: 'docx_1', content: '<p>x</p>', format: 'xml' });
+  assert.equal(flag(updated.calls[0].args, '--doc-format'), 'xml');
+  assert.equal(updated.calls[0].opts.stdin, '<p>x</p>');
+});
+
+test('searchDocuments maps tokens, urls and unhighlighted titles', async () => {
+  const { calls, run } = capture(() => envelope({
+    results: [
+      {
+        entity_type: 'DOC',
+        result_meta: { token: 'docx_1', url: 'https://x/docx/docx_1', doc_types: 'DOCX' },
+        title_highlighted: '<h>M1</h> 需求分析',
+      },
+    ],
+  }));
+
+  const results = await createLark({ run }).searchDocuments({ query: 'M1 需求分析' });
+
+  assert.deepEqual(results, [{ token: 'docx_1', url: 'https://x/docx/docx_1', title: 'M1 需求分析', type: 'DOCX' }]);
+  assert.equal(flag(calls[0].args, '--query'), 'M1 需求分析');
+});
+
+test('document writes are suppressed under dryRun', async () => {
+  const { calls, run } = capture(() => envelope({ document: { document_id: 'x' } }));
+  const dry = createLark({ run, dryRun: true, log: { info() {}, warn() {} } });
+
+  assert.deepEqual(await dry.createDocument({ title: 't', content: 'c' }), { documentId: '', url: '' });
+  assert.deepEqual(await dry.updateDocument({ doc: 'd', content: 'c' }), { documentId: 'd' });
+  assert.equal(calls.length, 0);
+});
+
+test('fetchDocument reads markdown and strips the fragment wrapper', async () => {
+  const { calls, run } = capture(() => envelope({
+    document: {
+      document_id: 'docx_1',
+      revision_id: 7,
+      content: '<fragment mode="full"># 需求\n\n正文</fragment>',
+    },
+  }));
+
+  const doc = await createLark({ run }).fetchDocument({ doc: 'https://x.feishu.cn/docx/docx_1' });
+
+  assert.deepEqual(doc, { documentId: 'docx_1', revisionId: 7, content: '# 需求\n\n正文' });
+  const { args } = calls[0];
+  assert.deepEqual(args.slice(0, 2), ['docs', '+fetch']);
+  assert.equal(flag(args, '--doc'), 'https://x.feishu.cn/docx/docx_1');
+  assert.equal(flag(args, '--doc-format'), 'markdown');
+  assert.equal(flag(args, '--scope'), 'full');
+});
+
+test('fetchDocument can request the XML structure', async () => {
+  const { calls, run } = capture(() => envelope({
+    document: { document_id: 'docx_1', revision_id: 8, content: '<fragment><p>x</p></fragment>' },
+  }));
+
+  const doc = await createLark({ run }).fetchDocument({ doc: 'docx_1', format: 'xml' });
+
+  assert.equal(doc.content, '<p>x</p>');
+  assert.equal(flag(calls[0].args, '--doc-format'), 'xml');
+});
+
+test('exportWhiteboardRaw returns the node list', async () => {
+  const { calls, run } = capture(() => envelope({ nodes: [{ id: 'w1' }] }));
+
+  const nodes = await createLark({ run }).exportWhiteboardRaw({ token: 'board_1' });
+
+  assert.deepEqual(nodes, [{ id: 'w1' }]);
+  const { args } = calls[0];
+  assert.deepEqual(args.slice(0, 2), ['whiteboard', '+export']);
+  assert.equal(flag(args, '--whiteboard-token'), 'board_1');
+  assert.equal(flag(args, '--output-type'), 'raw');
+});
+
+test('readSheet returns the cell matrix for a bounded range', async () => {
+  const { calls, run } = capture(() => envelope({ ranges: [{ cells: [[{ value: 'A' }]] }] }));
+
+  const cells = await createLark({ run }).readSheet({ token: 'sht_1', sheetId: 'sheet_a' });
+
+  assert.deepEqual(cells, [[{ value: 'A' }]]);
+  const { args } = calls[0];
+  assert.deepEqual(args.slice(0, 2), ['sheets', '+cells-get']);
+  assert.equal(flag(args, '--spreadsheet-token'), 'sht_1');
+  assert.equal(flag(args, '--sheet-id'), 'sheet_a');
+  assert.equal(flag(args, '--range'), 'A1:AD200');
+  assert.equal(flag(args, '--include'), 'value');
+});
+
+test('downloadDriveFile saves an attachment and reports its path', async () => {
+  const { calls, run } = capture(() => envelope({ saved_path: 'C:/tmp/a.xlsx', size_bytes: 12 }));
+
+  const res = await createLark({ run }).downloadDriveFile({
+    token: 'file_1',
+    outputPath: 'C:/tmp/a.xlsx',
+  });
+
+  assert.deepEqual(res, { path: 'C:/tmp/a.xlsx', size: 12 });
+  const { args } = calls[0];
+  assert.deepEqual(args.slice(0, 2), ['drive', '+download']);
+  assert.equal(flag(args, '--file-token'), 'file_1');
+  assert.equal(flag(args, '--output'), 'C:/tmp/a.xlsx');
+  assert.equal(args.includes('--overwrite'), true);
+});
+
+test('downloadDriveFile falls back to preview when direct download is denied', async () => {
+  const calls = [];
+  const run = async (cmd, args) => {
+    calls.push(args);
+    if (args.includes('+download')) {
+      return { code: 0, stdout: JSON.stringify({ ok: false, error: { type: 'authorization', message: 'denied' } }), stderr: '' };
+    }
+    return envelope({ saved_path: 'C:/tmp/a.xlsx', size_bytes: 7 });
+  };
+
+  const res = await createLark({ run }).downloadDriveFile({
+    token: 'file_1',
+    outputPath: 'C:/tmp/a.xlsx',
+  });
+
+  assert.deepEqual(res, { path: 'C:/tmp/a.xlsx', size: 7 });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].includes('+preview'), true);
+  assert.equal(flag(calls[1], '--type'), 'source_file');
+});
+
+test('getWorkbookInfo lists sub-sheets and the revision', async () => {
+  const { calls, run } = capture(() => envelope({
+    title: '伐木狗策划工作分配',
+    revision: 173,
+    sheets: [{ sheet_id: 'ea3469', sheet_name: 'Sheet1', row_count: 199, column_count: 20, is_hidden: false }],
+  }));
+
+  const info = await createLark({ run }).getWorkbookInfo({ token: 'sht_1' });
+
+  assert.deepEqual(info, {
+    title: '伐木狗策划工作分配',
+    revision: 173,
+    sheets: [{ sheetId: 'ea3469', sheetName: 'Sheet1', rowCount: 199, columnCount: 20, hidden: false }],
+  });
+  assert.deepEqual(calls[0].args.slice(0, 3), ['sheets', '+workbook-info', '--spreadsheet-token']);
+});
+
+test('readSheetCells keeps rich text mentions for index sheets', async () => {
+  const { calls, run } = capture(() => envelope({ ranges: [{ cells: [[{ value: 'x', rich_text: [{ type: 'mention', mention_token: 'doc_1', mention_type: 22 }] }]] }] }));
+
+  const cells = await createLark({ run }).readSheetCells({ token: 'sht_1', sheetId: 'sheet_a' });
+
+  assert.equal(cells[0][0].rich_text[0].mention_token, 'doc_1');
+  assert.equal(calls[0].args.includes('--include'), false);
+});
+
+test('getDocumentMeta returns the real docx title', async () => {
+  const { calls, run } = capture(() => envelope({ metas: [{ title: '转生', url: 'https://x/docx/d1' }] }));
+
+  const meta = await createLark({ run }).getDocumentMeta({ token: 'doc_1' });
+
+  assert.deepEqual(meta, { title: '转生', url: 'https://x/docx/d1' });
+  assert.deepEqual(calls[0].args.slice(0, 3), ['drive', 'metas', 'batch_query']);
+  assert.equal(calls[0].args.includes('--data'), true);
+  assert.match(calls[0].opts.stdin, /"doc_token":"doc_1"/);
+});

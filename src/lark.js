@@ -6,6 +6,8 @@
 // that scope cannot be granted in our tenant. The raw `lark-cli api` escape
 // hatch uses scopes we already hold, so all message access goes through it.
 
+import { isAbsolute, relative } from 'node:path';
+
 const IDENTITY = ['--as', 'user', '--json'];
 const BOT_IDENTITY = ['--as', 'bot', '--json'];
 
@@ -48,7 +50,7 @@ function parseEnvelope(stdout) {
   return env.data ?? {};
 }
 
-export function createLark({ run, dryRun = false, log = null, botReplies = false }) {
+export function createLark({ run, dryRun = false, log = null, botReplies = false, cwd = null }) {
   // Reads always execute, even under dryRun, so `--dry-run` still exercises
   // real polling against Feishu.
   //
@@ -60,6 +62,7 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
   // a hung lark-cli cannot leave the poll tick pending forever.
   const call = async (args, stdin, identity = IDENTITY) => {
     const opts = stdin === undefined ? {} : { stdin };
+    if (cwd !== null) opts.cwd = cwd;
     const res = (await run('lark-cli', [...args, ...identity], opts)) ?? {};
     const stdout = typeof res.stdout === 'string' ? res.stdout : '';
     if (stdout.trim() === '') {
@@ -84,6 +87,37 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
       throw new LarkError('card serialized content exceeds 30 KiB');
     }
     return content;
+  };
+
+  // The CLI writes the binary itself and reports where; nothing binary ever
+  // crosses the runner, whose stdout is decoded as UTF-8. `--output` must live
+  // under an allowed root (cwd, the account temp directory, ~/files).
+  const downloadResource = async (type, { messageId, fileKey, outputPath }) => {
+    const safeMessageId = requireSafeId('messageId', messageId);
+    const safeFileKey = requireSafeId('fileKey', fileKey);
+    if (typeof outputPath !== 'string' || outputPath === '') {
+      throw new LarkError('invalid download output path');
+    }
+    if (dryRun) {
+      log?.info?.(`[dry-run] download${type === 'image' ? 'Image' : 'File'} ${safeMessageId} ${safeFileKey}`);
+      return { path: '' };
+    }
+    const data = await call([
+      'im',
+      '+messages-resources-download',
+      '--message-id',
+      safeMessageId,
+      '--file-key',
+      safeFileKey,
+      '--type',
+      type,
+      '--output',
+      outputPath,
+    ]);
+    return {
+      path: typeof data.saved_path === 'string' ? data.saved_path : '',
+      size: Number.isFinite(data.size_bytes) ? data.size_bytes : 0,
+    };
   };
 
   return {
@@ -155,32 +189,190 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
     // The CLI writes the binary itself and reports where; nothing binary ever
     // crosses the runner, whose stdout is decoded as UTF-8. `--output` must
     // live under the account temp directory (see config.paths.imagesDir).
-    async downloadImage({ messageId, fileKey, outputPath }) {
-      const safeMessageId = requireSafeId('messageId', messageId);
-      const safeFileKey = requireSafeId('fileKey', fileKey);
-      if (typeof outputPath !== 'string' || outputPath === '') {
-        throw new LarkError('invalid screenshot output path');
+    async downloadImage(options) {
+      return downloadResource('image', options);
+    },
+
+    async downloadFile(options) {
+      return downloadResource('file', options);
+    },
+
+    // Export files are sent by path because the CLI writes no attachment key:
+    // it accepts only paths under its working directory, so the caller passes
+    // an absolute path and this adapter makes it cwd-relative.
+    async sendFile({ chatId, filePath }) {
+      const safeChatId = requireSafeId('chatId', chatId);
+      if (typeof filePath !== 'string' || filePath === '') {
+        throw new LarkError('invalid file path');
+      }
+      const rel = cwd === null ? filePath : relative(cwd, filePath);
+      if (rel === '' || isAbsolute(rel) || rel.split(/[\\/]/).includes('..')) {
+        throw new LarkError('file must live under the working directory');
       }
       if (dryRun) {
-        log?.info?.(`[dry-run] downloadImage ${safeMessageId} ${safeFileKey}`);
-        return { path: '' };
+        log?.info?.(`[dry-run] sendFile ${safeChatId} ${rel}`);
+        return { messageId: '' };
       }
       const data = await call([
-        'im',
-        '+messages-resources-download',
-        '--message-id',
-        safeMessageId,
-        '--file-key',
-        safeFileKey,
-        '--type',
-        'image',
-        '--output',
-        outputPath,
+        'im', '+messages-send', '--chat-id', safeChatId, '--file', rel.split('\\').join('/'),
       ]);
+      return { messageId: data.message_id ?? '' };
+    },
+
+    // M1 documents always use Markdown + stdin: the body can be long and may
+    // contain characters that do not belong in one argv.
+    async createDocument({ title, content, folderToken = '', format = 'markdown' }) {
+      if (typeof title !== 'string' || title.trim() === '') throw new LarkError('invalid document title');
+      if (typeof content !== 'string' || content === '') throw new LarkError('invalid document content');
+      if (dryRun) {
+        log?.info?.(`[dry-run] createDocument ${title.trim().slice(0, 80)}`);
+        return { documentId: '', url: '' };
+      }
+      const args = [
+        'docs', '+create', '--title', title.trim().slice(0, 200),
+        '--content', '-', '--doc-format', format === 'xml' ? 'xml' : 'markdown',
+      ];
+      if (folderToken !== '') args.push('--parent-token', requireSafeId('folderToken', folderToken));
+      else args.push('--parent-position', 'my_library');
+      const data = await call(args, content);
+      const document = data?.document ?? {};
       return {
-        path: typeof data.saved_path === 'string' ? data.saved_path : '',
-        size: Number.isFinite(data.size_bytes) ? data.size_bytes : 0,
+        documentId: typeof document.document_id === 'string' ? document.document_id : '',
+        url: typeof document.url === 'string' ? document.url : '',
       };
+    },
+
+    async updateDocument({ doc, content, format = 'markdown' }) {
+      const safeDoc = requireSafeId('doc', doc);
+      if (typeof content !== 'string' || content === '') throw new LarkError('invalid document content');
+      if (dryRun) {
+        log?.info?.(`[dry-run] updateDocument ${safeDoc}`);
+        return { documentId: safeDoc };
+      }
+      const data = await call([
+        'docs', '+update', '--doc', safeDoc, '--command', 'overwrite',
+        '--doc-format', format === 'xml' ? 'xml' : 'markdown', '--content', '-',
+      ], content);
+      return {
+        documentId: typeof data?.document?.document_id === 'string' ? data.document.document_id : safeDoc,
+      };
+    },
+
+    async downloadDriveFile({ token, outputPath }) {
+      const safeToken = requireSafeId('fileToken', token);
+      if (typeof outputPath !== 'string' || outputPath === '') {
+        throw new LarkError('invalid download output path');
+      }
+      if (dryRun) {
+        log?.info?.(`[dry-run] downloadDriveFile ${safeToken}`);
+        return { path: '', size: 0 };
+      }
+      try {
+        const data = await call([
+          'drive', '+download', '--file-token', safeToken, '--output', outputPath, '--overwrite',
+        ]);
+        return {
+          path: typeof data.saved_path === 'string' ? data.saved_path : outputPath,
+          size: Number.isFinite(data.size_bytes) ? data.size_bytes : 0,
+        };
+      } catch {
+        // Files embedded in a document often have no Drive export grant; the
+        // preview endpoint is the documented source_file fallback.
+        const preview = await call([
+          'drive', '+preview', '--file-token', safeToken, '--type', 'source_file',
+          '--output', outputPath, '--if-exists', 'overwrite',
+        ]);
+        return {
+          path: typeof preview.saved_path === 'string' ? preview.saved_path : outputPath,
+          size: Number.isFinite(preview.size_bytes) ? preview.size_bytes : 0,
+        };
+      }
+    },
+
+    async exportWhiteboardRaw({ token }) {
+      const safeToken = requireSafeId('whiteboardToken', token);
+      const data = await call(['whiteboard', '+export', '--whiteboard-token', safeToken, '--output-type', 'raw']);
+      return Array.isArray(data?.nodes) ? data.nodes : [];
+    },
+
+    async readSheetCells({ token, sheetId, range = 'A1:AD200' }) {
+      const safeToken = requireSafeId('spreadsheetToken', token);
+      const safeSheet = requireSafeId('sheetId', sheetId);
+      const data = await call([
+        'sheets', '+cells-get', '--spreadsheet-token', safeToken,
+        '--sheet-id', safeSheet, '--range', range,
+      ]);
+      const cells = data?.ranges?.[0]?.cells;
+      return Array.isArray(cells) ? cells : [];
+    },
+
+    async getWorkbookInfo({ token }) {
+      const safeToken = requireSafeId('spreadsheetToken', token);
+      const data = await call(['sheets', '+workbook-info', '--spreadsheet-token', safeToken]);
+      return {
+        title: typeof data.title === 'string' ? data.title : '',
+        revision: Number.isFinite(data.revision) ? data.revision : 0,
+        sheets: (Array.isArray(data.sheets) ? data.sheets : []).map((sheet) => ({
+          sheetId: typeof sheet.sheet_id === 'string' ? sheet.sheet_id : '',
+          sheetName: typeof sheet.sheet_name === 'string' ? sheet.sheet_name : '',
+          rowCount: Number.isFinite(sheet.row_count) ? sheet.row_count : 0,
+          columnCount: Number.isFinite(sheet.column_count) ? sheet.column_count : 0,
+          hidden: sheet.is_hidden === true,
+        })),
+      };
+    },
+
+    async readSheet({ token, sheetId, range = 'A1:AD200' }) {
+      const safeToken = requireSafeId('spreadsheetToken', token);
+      const safeSheet = requireSafeId('sheetId', sheetId);
+      const data = await call([
+        'sheets', '+cells-get', '--spreadsheet-token', safeToken,
+        '--sheet-id', safeSheet, '--range', range, '--include', 'value',
+      ]);
+      const cells = data?.ranges?.[0]?.cells;
+      return Array.isArray(cells) ? cells : [];
+    },
+
+    async getDocumentMeta({ token }) {
+      const safeToken = requireSafeId('documentToken', token);
+      const data = await call(
+        ['drive', 'metas', 'batch_query', '--data', '-'],
+        JSON.stringify({ request_docs: [{ doc_token: safeToken, doc_type: 'docx' }], with_url: true }),
+      );
+      const meta = Array.isArray(data?.metas) ? data.metas[0] : undefined;
+      return {
+        title: typeof meta?.title === 'string' ? meta.title : '',
+        url: typeof meta?.url === 'string' ? meta.url : '',
+      };
+    },
+
+    async fetchDocument({ doc, format = 'markdown' }) {
+      if (typeof doc !== 'string' || doc.trim() === '') throw new LarkError('invalid document');
+      const docFormat = format === 'xml' ? 'xml' : 'markdown';
+      const data = await call(['docs', '+fetch', '--doc', doc.trim(), '--doc-format', docFormat, '--scope', 'full']);
+      const document = data?.document ?? {};
+      const raw = typeof document.content === 'string' ? document.content : '';
+      const content = raw.replace(/^<fragment[^>]*>/, '').replace(/<\/fragment>\s*$/, '');
+      return {
+        documentId: typeof document.document_id === 'string' ? document.document_id : '',
+        revisionId: Number.isInteger(document.revision_id) ? document.revision_id : 0,
+        content,
+      };
+    },
+
+    async searchDocuments({ query, pageSize = 10 }) {
+      const text = typeof query === 'string' ? query.trim() : '';
+      if (text === '') return [];
+      const size = Math.min(Math.max(Number(pageSize) || 10, 1), 20);
+      const data = await call(['docs', '+search', '--query', text, '--page-size', String(size)]);
+      return (Array.isArray(data?.results) ? data.results : [])
+        .map((item) => ({
+          token: typeof item?.result_meta?.token === 'string' ? item.result_meta.token : '',
+          url: typeof item?.result_meta?.url === 'string' ? item.result_meta.url : '',
+          title: String(item?.title_highlighted ?? '').replace(/<\/?h>/g, ''),
+          type: typeof item?.result_meta?.doc_types === 'string' ? item.result_meta.doc_types : '',
+        }))
+        .filter((item) => item.token !== '');
     },
 
     async reply(messageId, text) {

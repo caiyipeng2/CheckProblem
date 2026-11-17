@@ -1337,4 +1337,5 @@ test('completion posts one result card with the answer and the TAPD button', asy
   assert.equal(h.state.reports[0].tapd.status, 'done');
   assert.equal(h.updates.at(-1).id, 'om_result');
   assert.match(JSON.stringify(h.updates.at(-1).card), /已提单：\[TAPD 42\]/);
+  assert.match(JSON.stringify(h.updates.at(-1).card), /【复现】/, 'the answer survives the TAPD update');
 });

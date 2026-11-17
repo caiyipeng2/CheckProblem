@@ -64,6 +64,12 @@ export function buildQueryCard({ job, projects, tapd = null }) {
         : job.status === 'completed'
           ? '查询完成，分析已发回群里；如需继续排查请发新消息。'
           : '此请求已关闭，请通过新消息发起下一次查询。');
+  // Provenance already starts with the project name on engine-built reports.
+  const provenanceLine = job.provenance
+    ? (selectedProject?.name && String(job.provenance).startsWith(selectedProject.name)
+      ? `\n${job.provenance}`
+      : `\n${selectedProject?.name ?? ''} · ${job.provenance}`)
+    : '';
   const submitted = job.tapd?.status === 'done' ? job.tapd : null;
   const showTapd = Boolean(tapd) && job.status === 'completed' && !superseded && !submitted;
   const tapdRow = showTapd ? row([column([{
@@ -113,7 +119,7 @@ export function buildQueryCard({ job, projects, tapd = null }) {
           text(String(job.question).slice(0, 600)),
           ...(job.images?.length ? [text(`截图 ${job.images.length} 张（查询时一并分析）`)] : []),
         ])]), background_style: 'grey-50' },
-        text(`${note}${job.provenance ? `\n${selectedProject?.name ?? ''} · ${job.provenance}` : ''}`),
+        text(`${note}${provenanceLine}`),
         row([
           column([{
             tag: 'button', name: 'start', text: plain('开始查询'), type: 'primary_filled',

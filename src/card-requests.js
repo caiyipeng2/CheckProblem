@@ -33,7 +33,12 @@ export function createCardRequests({
   });
   const entryFor = (projectId) => (tapd ? config.tapd?.workspaces?.[projectId] ?? null : null);
   const card = (job) => buildQueryCard({ job, projects: config.projects, tapd: entryFor(job.projectId) });
-  const update = (job) => lark.updateCard(job.promptMessageId, card(job));
+  // A completed report (carrying resultText) is rendered as the result card on
+  // every later update too; otherwise a TAPD press would patch the answer away.
+  const cardFor = (job) => (typeof job?.resultText === 'string'
+    ? buildResultCard({ job, projects: config.projects, tapd: entryFor(job.projectId) })
+    : card(job));
+  const update = (job) => lark.updateCard(job.promptMessageId, cardFor(job));
 
   async function publish(job) {
     job.cardNeedsUpdate = true;
@@ -253,7 +258,7 @@ export function createCardRequests({
   }
 
   async function publishCard(report) {
-    const pending = { messageId: report.promptMessageId, card: card(report) };
+    const pending = { messageId: report.promptMessageId, card: cardFor(report) };
     state.cardUpdates = (state.cardUpdates ?? []).filter((item) => item.messageId !== pending.messageId);
     state.cardUpdates.push(pending);
     saveState(state);

@@ -56,7 +56,9 @@ export function parseDocumentStructure(xml) {
         size: Number(attrs.size) || 0,
       };
       if (mime.startsWith('video/')) videos.push(item);
-      else if (!mime.startsWith('image/')) attachments.push(item);
+      // Image sources are attachments too: the caller lists them as unread
+      // instead of dropping them silently.
+      else attachments.push(item);
     }
   }
   return { images, whiteboards, sheets, attachments, videos };

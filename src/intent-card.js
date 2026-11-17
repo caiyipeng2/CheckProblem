@@ -42,16 +42,21 @@ function button(name, label, value, type = 'default') {
   };
 }
 
-export function buildIntentCard({ originMessageId, chatId, question = '' } = {}) {
+export function buildIntentCard({ originMessageId, chatId, question = '', allowRequirements = true } = {}) {
   const base = { workflow: 'intent', originMessageId, chatId };
+  const columns = [
+    column([button('intent_fault', '故障排查', { ...base, action: 'fault' }, 'primary')]),
+  ];
   const elements = [
     div(question ? `收到：${String(question).slice(0, 200)}` : '收到你的消息。'),
     div('请选择要进行的操作；10 分钟内有效。'),
-    row([
-      column([button('intent_fault', '故障排查', { ...base, action: 'fault' }, 'primary')]),
-      column([button('intent_requirements', '需求分析', { ...base, action: 'requirements' })]),
-    ]),
   ];
+  if (allowRequirements) {
+    columns.push(column([button('intent_requirements', '需求分析', { ...base, action: 'requirements' })]));
+  } else {
+    elements.push(div('需求分析仅对配置的白名单成员开放。'));
+  }
+  elements.push(row(columns));
   return card({
     title: '需要我做什么？',
     subtitle: '故障排查 / 需求分析',

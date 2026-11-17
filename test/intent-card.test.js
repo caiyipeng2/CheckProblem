@@ -33,3 +33,17 @@ test('the resolved card explains where the request went', () => {
   assert.match(fault, /故障排查/);
   assert.match(requirements, /需求分析/);
 });
+
+test('the requirements button is hidden for senders outside the whitelist', () => {
+  const card = buildIntentCard({
+    originMessageId: 'om_origin',
+    chatId: 'oc_chat',
+    question: '这个怎么弄',
+    allowRequirements: false,
+  });
+  const text = JSON.stringify(card);
+
+  assert.equal(text.includes('"action":"requirements"'), false);
+  assert.equal(text.includes('"action":"fault"'), true);
+  assert.match(text, /白名单/);
+});

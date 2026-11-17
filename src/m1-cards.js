@@ -122,16 +122,19 @@ const ANALYSIS_LABELS = {
   analyzing: '分析中',
   drafted: '草稿完成',
   analysis_failed: '分析失败',
+  duplicate: '重复文档',
 };
 
 const ANALYSIS_TEMPLATES = {
   analyzing: 'blue',
   drafted: 'green',
   analysis_failed: 'red',
+  duplicate: 'grey',
 };
 
 export function buildAnalysisCard({
-  status, file = {}, summary = {}, errorCode = '', runId = '', revision = 0, docUrl = '', docStatus = '', tapdReady = false,
+  status, file = {}, summary = {}, errorCode = '', runId = '', revision = 0, docUrl = '', docStatus = '',
+  tapdReady = false, enrichment = null,
 } = {}) {
   const label = ANALYSIS_LABELS[status];
   if (label === undefined) throw new Error('UNKNOWN_M1_STATUS');
@@ -150,10 +153,20 @@ export function buildAnalysisCard({
     ));
     const gaps = Number(counts.gaps) || 0;
     if (gaps > 0) elements.push(div(`覆盖缺口 ${gaps} 个，审核前请先查看缺口报告。`));
+    if (enrichment && typeof enrichment === 'object') {
+      const n = (value) => Number(value) || 0;
+      elements.push(div(
+        `抓取：表格 ${n(enrichment.tables)} · 图片 ${n(enrichment.images)} · 画板 ${n(enrichment.whiteboards)}`
+        + ` · 内嵌表 ${n(enrichment.sheets)} · 附件 ${n(enrichment.attachments)} · 视频 ${n(enrichment.videos)}`
+        + ` · 链接 ${n(enrichment.linkedDocs)} · 未读取 ${n(enrichment.unread)}`,
+      ));
+    }
     elements.push(div('用例必须逐条人工审核；未通过的用例不会写入 TAPD。'));
   } else if (status === 'analysis_failed') {
     elements.push(div(`错误码：${clip(errorCode, 60) || 'M1_ANALYSIS_FAILED'}`));
     elements.push(div('请检查模型配置后重新发送文件。'));
+  } else if (status === 'duplicate') {
+    elements.push(div('该文档与已有分析相同，已复用旧结果，没有重复调用模型。'));
   } else {
     elements.push(div('正在调用模型分析文档，可能需要几分钟。'));
   }
@@ -336,7 +349,7 @@ export function buildCaseDetailCard({
   if (item === undefined) return null;
 
   const status = item.review_status;
-  const terminal = status === 'REJECTED';
+  const terminal = status === 'REJECTED' || status === 'APPROVED';
   const caseIndex = cases.findIndex((candidate) => candidate.case_id === caseId) + 1;
   const elements = [
     div(`状态：${caseLabel(item)}`),

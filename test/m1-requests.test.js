@@ -1038,7 +1038,7 @@ test('an addressed link from an allowed sender runs the M1 analysis', async (t) 
 
   const [run] = h.store.list();
   assert.equal(run.status, 'drafted');
-  assert.equal(run.source.key, 'OCgddiDEfo9jojxG5v1cMsh5n1w:7');
+  assert.equal(run.source.key, 'docx_1:7');
   assert.equal(run.file.fileName, '转生需求');
   const analyze = h.bridgeCalls.find((call) => call.op === 'analyze');
   assert.equal(analyze.input, join(h.dir, 'state', 'm1', run.runId, 'source', 'document.md'));
@@ -1119,9 +1119,10 @@ test('the same revision is reused but a new revision reruns', async (t) => {
 
 test('a document window accepts a link without another command', async (t) => {
   const h = makeHarness(t, { m1Overrides: LINK_M1 });
-  h.requests.openWindow('ou_stranger');
+  assert.deepEqual(h.requests.openWindow('ou_stranger'), { ok: false, reason: 'forbidden' });
+  h.requests.openWindow('ou_sender');
 
-  assert.equal(await h.requests.handleMessage(textMessage('om_1', `看下 ${LINK}`, 'ou_stranger')), true);
+  assert.equal(await h.requests.handleMessage(textMessage('om_1', `看下 ${LINK}`, 'ou_sender')), true);
   await h.requests.whenIdle();
 
   assert.equal(h.store.list()[0].status, 'drafted');
@@ -1207,6 +1208,12 @@ test('link analysis enriches images, boards, sheets, related docs and unread lin
   assert.match(doc, /外部链接：https:\/\/example\.com\/page/);
   assert.equal(existsSync(join(dir, 'raw.md')), true);
   assert.equal(existsSync(join(dir, 'structure.xml')), true);
+  assert.equal(run.enrichment.images, 1);
+  assert.equal(run.enrichment.whiteboards, 1);
+  assert.equal(run.enrichment.sheets, 1);
+  assert.equal(run.enrichment.linkedDocs, 1);
+  assert.ok(run.enrichment.unread >= 1);
+  assert.match(JSON.stringify(lastCard(h.larkCalls)), /抓取：表格/);
 });
 
 test('link attachments are downloaded and extracted into the supplement', async (t) => {
@@ -1567,4 +1574,83 @@ test('TAPD callbacks are refused when TAPD is disabled', async (t) => {
   await h.requests.whenIdle();
 
   assert.match(ops(h.larkCalls, 'reply').at(-1).text, /M1_TAPD_NOT_CONFIGURED/);
+});
+
+test('a document file addressed to the bot is analyzed without a command', async (t) => {
+  const h = makeHarness(t, { m1Overrides: { model: { allow: true } } });
+  const message = fileMessage('om_1', '需求.docx');
+  message.mentions = [{ name: '蔡龙', key: '@_user_1' }];
+
+  assert.equal(await h.requests.handleMessage(message), true);
+  await h.requests.whenIdle();
+
+  const [run] = h.store.list();
+  assert.equal(run.status, 'drafted');
+  assert.equal(h.bridgeCalls.filter((call) => call.op === 'analyze').length, 1);
+});
+
+test('an addressed document file from a stranger is refused', async (t) => {
+  const h = makeHarness(t, { m1Overrides: { model: { allow: true } } });
+  const message = fileMessage('om_1', '需求.docx', { sender: 'ou_stranger' });
+  message.mentions = [{ name: '蔡龙', key: '@_user_1' }];
+
+  assert.equal(await h.requests.handleMessage(message), true);
+
+  assert.equal(h.store.list().length, 0);
+  assert.match(ops(h.larkCalls, 'reply').at(-1).text, /权限/);
+});
+
+test('without model access a video is listed as unread and never described', async (t) => {
+  const xml = '<figure><source name="演示.mp4" mime="video/mp4" size="10" token="file_v"/></figure>';
+  const h = makeHarness(t, {
+    m1Overrides: { documentHosts: ['hellowd.feishu.cn'] },
+    larkOverrides: {
+      async fetchDocument({ format = 'markdown' }) {
+        if (format === 'xml') return { documentId: 'docx_1', revisionId: 7, content: xml };
+        return { documentId: 'docx_1', revisionId: 7, content: '# 需求\n\n正文' };
+      },
+    },
+  });
+
+  await h.requests.handleMessage(textMessage('om_1', `蔡龙 ${LINK}`));
+  await h.requests.whenIdle();
+
+  const [run] = h.store.list();
+  assert.equal(run.status, 'extracted');
+  const doc = readFileSync(join(h.dir, 'state', 'm1', run.runId, 'source', 'document.md'), 'utf8');
+  assert.match(doc, /未授权模型分析/);
+  assert.equal(h.bridgeCalls.some((call) => call.op === 'describeMedia'), false);
+  assert.equal(h.larkCalls.some((call) => call.op === 'downloadDrive'), false);
+});
+
+test('an extraction-only run does not block a later M1 analysis of the same file', async (t) => {
+  const h = makeHarness(t, { m1Overrides: { model: { allow: true } } });
+
+  await h.requests.handleMessage(textMessage('om_1', 'M1提取'));
+  await h.requests.handleMessage(fileMessage('om_2', '需求.docx'));
+  await h.requests.whenIdle();
+  assert.equal(h.store.list()[0].status, 'extracted');
+
+  await h.requests.handleMessage(textMessage('om_3', 'M1分析'));
+  await h.requests.handleMessage(fileMessage('om_4', '需求.docx'));
+  await h.requests.whenIdle();
+
+  const runs = h.store.list();
+  const analyzed = runs.find((run) => run.messageId === 'om_4');
+  assert.equal(analyzed.status, 'drafted');
+  assert.equal(h.bridgeCalls.filter((call) => call.op === 'analyze').length, 1);
+});
+
+test('the same analysis id is reused instead of failing the run', async (t) => {
+  const h = makeHarness(t, { m1Overrides: { model: { allow: true } } });
+  const existing = draftedRun(h);
+
+  await h.requests.handleMessage(textMessage('om_1', 'M1分析'));
+  await h.requests.handleMessage(fileMessage('om_2', '需求.docx'));
+  await h.requests.whenIdle();
+
+  const duplicate = h.store.list().find((run) => run.messageId === 'om_2');
+  assert.equal(duplicate.status, 'duplicate');
+  assert.equal(duplicate.duplicateOf, existing.runId);
+  assert.match(ops(h.larkCalls, 'reply').at(-1).text, /已分析过/);
 });

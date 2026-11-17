@@ -183,3 +183,14 @@ test('extractImageKeys de-duplicates repeated keys inside one post', () => {
   });
   assert.deepEqual(extractImageKeys(post), ['img_same']);
 });
+
+test('extractPlainText keeps rich-text link hrefs', () => {
+  const content = JSON.stringify({
+    content: [[{ tag: 'a', text: '需求文档', href: 'https://hellowd.feishu.cn/docx/OCgddiDEfo9jojxG5v1cMsh5n1w' }]],
+  });
+
+  const text = extractPlainText({ msg_type: 'post', body: { content } });
+
+  assert.match(text, /需求文档/);
+  assert.match(text, /https:\/\/hellowd\.feishu\.cn\/docx\/OCgddiDEfo9jojxG5v1cMsh5n1w/);
+});

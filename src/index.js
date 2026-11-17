@@ -141,7 +141,9 @@ export function createEngine({
   let firstTick = true;
 
   const faultKeywords = Array.isArray(config.fault?.keywords) ? config.fault.keywords : [];
-  const documentHosts = Array.isArray(config.m1?.documentHosts) ? config.m1.documentHosts : [];
+  // Document routing only applies while an M1 runtime exists: with M1 off a
+  // link-bearing bug report must still reach troubleshooting.
+  const documentHosts = m1 && Array.isArray(config.m1?.documentHosts) ? config.m1.documentHosts : [];
   const intentRequests = new Map();
   const INTENT_TTL_MS = 10 * 60 * 1000;
   const INTENT_TEXT = '请说明要做什么：故障排查请带上报错或截图；需求分析请发在线文档链接。';
@@ -190,6 +192,8 @@ export function createEngine({
       originMessageId: message.message_id,
       chatId: config.chatId,
       question,
+      allowRequirements: (Array.isArray(config.m1?.allowedSenders) && config.m1.allowedSenders.includes(senderId(message)))
+        || (Array.isArray(config.m1?.reviewers) && config.m1.reviewers.includes(senderId(message))),
     });
     let sent;
     try {
@@ -261,7 +265,10 @@ export function createEngine({
 
     const opened = m1?.openWindow?.(request.actorId);
     if (opened?.ok !== true) {
-      await lark.reply(request.originMessageId, 'M1 未启用，暂时无法进行需求分析。').catch(() => {});
+      const text = opened?.reason === 'forbidden'
+        ? '你没有 M1 需求分析权限。'
+        : 'M1 未启用，暂时无法进行需求分析。';
+      await lark.reply(request.originMessageId, text).catch(() => {});
       return;
     }
     await lark.updateCard(value.messageId, buildIntentHelpCard({ originMessageId: request.originMessageId })).catch(() => {});
@@ -491,7 +498,11 @@ export function createEngine({
             saveState(state);
             continue;
           }
-          if (await m1Consumed(message)) {
+          // An explicit 故障排查 always belongs to the bug flow, even when the
+          // same message carries a document link.
+          const intent = intentOf(message);
+          const explicitFault = intent.kind === 'fault' && intent.reason === 'explicit';
+          if (!explicitFault && await m1Consumed(message)) {
             markSeen(state, message);
             saveState(state);
             continue;
@@ -555,7 +566,11 @@ export function createEngine({
           saveState(state);
           continue;
         }
-        if (await m1Consumed(message)) {
+        // An explicit 故障排查 outranks a document link carried by the same
+        // message; M1 must not consume it.
+        const intent = intentOf(message);
+        const explicitFault = intent.kind === 'fault' && intent.reason === 'explicit';
+        if (!explicitFault && await m1Consumed(message)) {
           markSeen(state, message);
           saveState(state);
           continue;
@@ -570,7 +585,6 @@ export function createEngine({
           continue;
         }
 
-        const intent = intentOf(message);
         if (intent.kind === 'none' || intent.kind === 'm1_document') {
           // Document messages belong to M1. When M1 ignored one (unauthorized,
           // foreign host, not whitelisted) it must never fall into troubleshooting.

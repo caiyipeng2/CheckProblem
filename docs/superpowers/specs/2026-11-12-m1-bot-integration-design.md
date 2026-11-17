@@ -1,6 +1,6 @@
 # 蔡龙 × AI-Test-Agent M1 完整接入 — 设计文档
 
-日期：2026-11-12 ｜ 状态：方案已确认；增补见 `2026-11-12-m1-intent-doc-ingestion-design.md`（意图分流与文档富集，覆盖本文的链接/自动触发/内嵌抓取边界）；第 1–6 步已实施并通过全量测试，TAPD /tcases 已在 weapon workspace 真实验证通过；缺陷联动待后续步骤
+日期：2026-11-12 ｜ 状态：方案已确认；增补见 `2026-11-12-m1-intent-doc-ingestion-design.md`（意图分流与文档富集，覆盖本文的链接/自动触发/内嵌抓取边界）；第 1–6 步已实施并通过全量测试，TAPD /tcases 已在 weapon workspace 真实验证通过；2026-11-17 审阅修复（审核/登记并发、视频隐私闸门、TAPD 重提与恢复、去重与文档找回）；缺陷联动待后续步骤，M1规则分析/M1导入/M1绑定未接入
 分支：`feat/m1-bot-integration`（worktree `.worktrees/m1-integration`）
 关联：`docs/superpowers/specs/2026-10-28-lark-code-agent-design.md`、`2026-10-29-tapd-bug-integration-design.md`、`2026-10-30-planning-document-story-decomposition-design.md`
 

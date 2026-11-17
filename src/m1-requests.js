@@ -103,6 +103,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
   const documentHosts = Array.isArray(m1?.documentHosts) ? m1.documentHosts : [];
   const autoEnabled = m1?.auto?.enabled === true;
   const autoSenders = new Set(Array.isArray(m1?.auto?.senders) ? m1.auto.senders : []);
+  const SENDER_NAME_TTL_MS = 10 * 60 * 1000;
   const senderNames = new Map();
   const maxBytes = Number.isFinite(m1?.limits?.maxDocumentBytes)
     ? m1.limits.maxDocumentBytes
@@ -155,6 +156,10 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
 
   async function refreshCard(messageId, card) {
     if (!messageId) return;
+    // Any repaint replaces the prompt card: a later text reply must not be
+    // mistaken for the review comment or result of a prompt that is gone.
+    decisionPrompts.delete(messageId);
+    resultPrompts.delete(messageId);
     try {
       await lark.updateCard(messageId, card);
     } catch (error) {
@@ -358,6 +363,29 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       return;
     }
 
+    const duplicate = store.findByAnalysisId(analysis.analysis_id);
+    if (duplicate !== undefined && duplicate.runId !== runId) {
+      // The same content reached us through another source key: reuse the
+      // existing analysis instead of failing the run after the model call.
+      store.update(runId, (record) => {
+        record.status = 'duplicate';
+        record.duplicateOf = duplicate.runId;
+        record.file = { fileName: file.fileName, bytes };
+      });
+      const latest = store.get(runId);
+      await refreshCard(cardMessageId, buildAnalysisCard({
+        status: 'duplicate',
+        file: { fileName: file.fileName, bytes },
+        runId,
+        revision: latest.revision,
+      }));
+      const url = duplicate.doc?.url ?? duplicate.ledger?.url ?? '';
+      await notify(latest.messageId, url !== ''
+        ? `该文档已分析过：${url}`
+        : `该文档已分析过（分析编号 ${duplicate.analysisId ?? duplicate.runId}）。`);
+      return;
+    }
+
     store.writeArtifact(runId, 'analysis', analysis);
     const counts = runJson?.counts ?? {
       requirements: Array.isArray(analysis.requirements) ? analysis.requirements.length : 0,
@@ -385,6 +413,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       docUrl: docState?.status === 'ready' ? docState.url : '',
       docStatus: docState?.status ?? '',
       tapdReady: tapdReadyFor(latest, analysis),
+      enrichment: latest.enrichment ?? null,
     }));
     logLine('info', `m1 run ${runId} drafted (${counts.cases} cases)`);
   }
@@ -404,7 +433,9 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
         return;
       }
 
-      if (await duplicateFile({ message, runId, cardMessageId, file, staged })) return;
+      if (await duplicateFile({
+        message, runId, cardMessageId, file, staged, requireAnalysis: true,
+      })) return;
       await executeAnalyze({
         runId,
         cardMessageId,
@@ -476,6 +507,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
         docUrl: run.doc?.status === 'ready' ? run.doc.url : '',
         docStatus: run.doc?.status ?? '',
         tapdReady: tapdReadyFor(run, analysis),
+        enrichment: run.enrichment ?? null,
       }));
       return;
     }
@@ -755,16 +787,13 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     let gap;
     let handoff;
     try {
-      gap = store.readArtifact(run.runId, 'gap-report');
-    } catch {
-      gap = undefined;
-    }
-    try {
       handoff = store.readArtifact(run.runId, 'handoff');
     } catch {
       handoff = undefined;
     }
-    if (gap === undefined) gap = await runGapReport(run);
+    // Reviews and results change after the last gap run; always regenerate so
+    // the export never ships a stale BLOCKED/PASS verdict.
+    gap = await runGapReport(run);
     if (gap === undefined) {
       await notify(run.messageId, NOTICES.gapUnavailable);
       return;
@@ -824,10 +853,27 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
         await notify(message.message_id, NOTICES.invalidComment);
         return true;
       }
-      decisionPrompts.delete(parent);
-      await applyReview({
-        runId: decision.runId, caseId: decision.caseId, decision: decision.decision, comment: text, actor,
+      // The review CLI takes the comment as argv, and the runner refuses an
+      // ASCII double quote there. Normalize it rather than losing the review.
+      const comment = text.replace(/"/g, "'");
+      // Reviewing rewrites the whole analysis artifact, so it must hold the
+      // same slot as every other mutation; a prompt survives a busy answer.
+      const started = slot.tryStart('m1-review', async () => {
+        try {
+          await applyReview({
+            runId: decision.runId, caseId: decision.caseId, decision: decision.decision, comment, actor,
+          });
+        } catch (error) {
+          logLine('error', `m1 review reply failed: ${error?.message ?? 'M1_REVIEW_FAILED'}`);
+          await notify(message.message_id, 'M1_REVIEW_FAILED');
+        }
       });
+      if (!started.accepted) {
+        await notify(message.message_id, NOTICES.busy);
+        return true;
+      }
+      decisionPrompts.delete(parent);
+      track(() => started.done);
       return true;
     }
 
@@ -839,14 +885,28 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
         await notify(message.message_id, NOTICES.promptExpired);
         return true;
       }
-      const recorded = await applyResult({
-        runId: result.runId,
-        caseId: result.caseId,
-        text: extractPlainText(message).trim(),
-        actor,
-        replyId: message.message_id,
+      const started = slot.tryStart('m1-result', async () => {
+        let recorded = false;
+        try {
+          recorded = await applyResult({
+            runId: result.runId,
+            caseId: result.caseId,
+            text: extractPlainText(message).trim(),
+            actor,
+            replyId: message.message_id,
+          });
+        } catch (error) {
+          logLine('error', `m1 result reply failed: ${error?.message ?? 'M1_RESULT_FAILED'}`);
+          await notify(message.message_id, 'M1_RESULT_FAILED');
+          return;
+        }
+        if (recorded) resultPrompts.delete(parent);
       });
-      if (recorded) resultPrompts.delete(parent);
+      if (!started.accepted) {
+        await notify(message.message_id, NOTICES.busy);
+        return true;
+      }
+      track(() => started.done);
       return true;
     }
     return false;
@@ -1022,6 +1082,14 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     const states = run.tapdCases ?? {};
     const blocked = tapdBlockedReason(states);
     if (blocked !== '') {
+      // The status card carries the only reachable 「核对」 entry; repaint it so
+      // an unknown case cannot strand the flow behind a notice-only reply.
+      await refreshCard(run.cardMessageId, buildTapdCasesCard({
+        states,
+        titles: titlesOf(analysis),
+        runId: run.runId,
+        revision: run.revision,
+      }));
       await noticeFor(run, blocked);
       return;
     }
@@ -1055,6 +1123,14 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     const states = run.tapdCases ?? {};
     const blocked = tapdBlockedReason(states);
     if (blocked !== '') {
+      // The status card carries the only reachable 「核对」 entry; repaint it so
+      // an unknown case cannot strand the flow behind a notice-only reply.
+      await refreshCard(run.cardMessageId, buildTapdCasesCard({
+        states,
+        titles: titlesOf(analysis),
+        runId: run.runId,
+        revision: run.revision,
+      }));
       await noticeFor(run, blocked);
       return;
     }
@@ -1139,7 +1215,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     const states = { ...(run.tapdCases ?? {}) };
 
     for (const [caseId, state] of Object.entries(states)) {
-      if (state?.status !== 'unknown') continue;
+      if (state?.status !== 'unknown' && state?.status !== 'sending') continue;
       const item = (Array.isArray(analysis.cases) ? analysis.cases : [])
         .find((candidate) => candidate.case_id === caseId);
       if (item === undefined) continue;
@@ -1189,14 +1265,17 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     if (autoSenders.has(actor)) return true;
     const names = [...autoSenders].filter((value) => !value.startsWith('ou_'));
     if (names.length === 0) return false;
-    let name = senderNames.get(actor);
-    if (name === undefined) {
+    const cached = senderNames.get(actor);
+    let name = cached?.name;
+    if (cached === undefined || clock() > cached.expiresAt) {
       try {
         name = typeof lark.getSenderName === 'function' ? await lark.getSenderName(actor) : '';
       } catch {
         name = '';
       }
-      senderNames.set(actor, name);
+      // A failed lookup is retried next time instead of being cached forever.
+      if (String(name).trim() === '') senderNames.delete(actor);
+      else senderNames.set(actor, { name, expiresAt: clock() + SENDER_NAME_TTL_MS });
     }
     return names.includes(String(name).trim());
   }
@@ -1211,7 +1290,12 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
   }
 
   function titleOf(markdown) {
-    const match = /^#\s+(.+)$/m.exec(String(markdown ?? ''));
+    const text = String(markdown ?? '');
+    // docs +fetch emits <title> as the real title; an H1 may be just the first
+    // section heading ("设计目的"), so prefer the tag when present.
+    const tag = /<title>([^<]{1,300})<\/title>/i.exec(text);
+    if (tag) return cleanTitle(tag[1]);
+    const match = /^#\s+(.+)$/m.exec(text);
     return cleanTitle(match ? match[1] : '');
   }
 
@@ -1237,7 +1321,12 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     }
   }
 
-  const FAILED_STATUSES = new Set(['extract_failed', 'analysis_failed']);
+  // Only a run that already produced (or is producing) an analysis may answer
+  // a later request; an extraction-only run has no cases or document to reuse.
+  const REUSABLE_STATUSES = new Set(['extracting', 'analyzing', 'drafted', 'reviewing', 'result_recorded']);
+  const reusableByKey = (run, key, requireAnalysis) => run?.source?.key === key
+    && REUSABLE_STATUSES.has(run.status)
+    && (!requireAnalysis || typeof run.analysisId === 'string');
 
   function fileHash(path) {
     try {
@@ -1247,21 +1336,17 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     }
   }
 
-  function findDuplicateFile(runId, hash) {
+  function findDuplicateFile(runId, hash, { requireAnalysis = false } = {}) {
     return store.list().find(
-      (run) => run.runId !== runId
-        && run?.source?.key === `sha256:${hash}`
-        && !FAILED_STATUSES.has(run.status),
+      (run) => run.runId !== runId && reusableByKey(run, `sha256:${hash}`, requireAnalysis),
     );
   }
 
-  function findReusableRun(key) {
-    return store.list().find(
-      (run) => run?.source?.key === key && !FAILED_STATUSES.has(run.status),
-    );
+  function findReusableRun(key, { requireAnalysis = true } = {}) {
+    return store.list().find((run) => reusableByKey(run, key, requireAnalysis));
   }
 
-  async function duplicateFile({ message, runId, cardMessageId, file, staged }) {
+  async function duplicateFile({ message, runId, cardMessageId, file, staged, requireAnalysis = false }) {
     const hash = fileHash(staged.sourcePath);
     if (hash === '') return false;
     store.update(runId, (record) => {
@@ -1269,7 +1354,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
         kind: 'file', key: `sha256:${hash}`, sha256: hash, fileName: file.fileName, title: cleanTitle(file.fileName),
       };
     });
-    const existing = findDuplicateFile(runId, hash);
+    const existing = findDuplicateFile(runId, hash, { requireAnalysis });
     if (existing === undefined) return false;
 
     store.update(runId, (record) => {
@@ -1344,9 +1429,12 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       }
 
       const target = join(assetsDir, `${item.token}-${safeSourceName(item.name || item.token)}`);
+      let savedPath = target;
       try {
         const saved = await lark.downloadDriveFile({ token: item.token, outputPath: target });
-        const actual = Number.isFinite(saved?.size) && saved.size > 0 ? saved.size : statSync(target).size;
+        // The CLI may add an extension or report another path; read what it wrote.
+        if (typeof saved?.path === 'string' && saved.path !== '') savedPath = saved.path;
+        const actual = Number.isFinite(saved?.size) && saved.size > 0 ? saved.size : statSync(savedPath).size;
         if (actual > maxBytes) {
           unresolved.push(`附件 ${name}：超过大小上限`);
           continue;
@@ -1359,7 +1447,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       try {
         if (kind === 'docx') {
           const extractDir = join(assetsDir, `${item.token}-extract`);
-          const extractedDoc = await bridge.extractDocument({ input: target, outputDir: extractDir });
+          const extractedDoc = await bridge.extractDocument({ input: savedPath, outputDir: extractDir });
           if (!extractedDoc.ok) {
             unresolved.push(`附件 ${name}：${extractedDoc.code}`);
             continue;
@@ -1377,7 +1465,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
         } else if (kind === 'xlsx' || kind === 'pdf') {
           const output = join(assetsDir, `${item.token}.json`);
           const script = ASSET_SCRIPT;
-          const parsed = await bridge.extractAsset({ script, file: target, kind, output });
+          const parsed = await bridge.extractAsset({ script, file: savedPath, kind, output });
           if (!parsed.ok || parsed.json?.ok !== true) {
             unresolved.push(`附件 ${name}：${parsed.code ?? parsed.json?.code ?? '解析失败'}`);
             continue;
@@ -1387,17 +1475,19 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
               (parsed.json.rows ?? []).map((row) => row.map((value) => ({ value }))),
               { maxRows: limits.maxSheetRows ?? 200, maxCols: limits.maxSheetCols ?? 30 },
             );
-            extracted.push({ name, content: table || '（空表）' });
+            const note = parsed.json.truncated === true ? '\n（内容已截断）' : '';
+            extracted.push({ name, content: (table || '（空表）') + note });
           } else {
             const text = String(parsed.json.text ?? '').trim();
             if (text === '') {
               unresolved.push(`附件 ${name}：未提取到文本`);
               continue;
             }
-            extracted.push({ name, content: text.slice(0, limitChars) });
+            const note = parsed.json.truncated === true ? '\n（内容已截断）' : '';
+            extracted.push({ name, content: text.slice(0, limitChars) + note });
           }
         } else {
-          let text = readFileSync(target, 'utf8');
+          let text = readFileSync(savedPath, 'utf8');
           if (kind === 'csv') text = clipCsv(text, limits.maxSheetRows ?? 200);
           text = text.trim();
           if (text === '') {
@@ -1410,14 +1500,26 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
         unresolved.push(`附件 ${name}：解析失败`);
       }
     }
+    if (list.length > maxCount) {
+      unresolved.push(`附件：超过 ${maxCount} 个上限的 ${list.length - maxCount} 个未处理`);
+    }
     return { extracted, unresolved };
   }
 
-  async function extractVideos({ structure, assetsDir, limits }) {
+  async function extractVideos({ structure, assetsDir, limits, allowDescribe = false }) {
     const extracted = [];
     const unresolved = [];
     const list = Array.isArray(structure?.videos) ? structure.videos : [];
     if (list.length === 0) return { extracted, unresolved };
+    const maxCount = limits.maxVideos ?? 2;
+    // Frames are only useful to a vision model. Without the model gate the
+    // video must stay unread instead of being downloaded and described.
+    if (allowDescribe !== true) {
+      for (const item of list.slice(0, maxCount)) {
+        unresolved.push(`视频 ${item.name || item.token}：未授权模型分析，未读取`);
+      }
+      return { extracted, unresolved };
+    }
     if (typeof assetsDir !== 'string' || assetsDir === '') {
       for (const item of list) unresolved.push(`视频 ${item.name || item.token}：未提取内容`);
       return { extracted, unresolved };
@@ -1425,7 +1527,6 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
 
     mkdirSync(assetsDir, { recursive: true });
     const maxBytes = limits.maxVideoBytes ?? 100 * 1024 * 1024;
-    const maxCount = limits.maxVideos ?? 2;
     const framesPerVideo = limits.framesPerVideo ?? 6;
 
     for (const item of list.slice(0, maxCount)) {
@@ -1435,9 +1536,11 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
         continue;
       }
       const target = join(assetsDir, `${item.token}-${safeSourceName(item.name || item.token)}`);
+      let savedPath = target;
       try {
         const saved = await lark.downloadDriveFile({ token: item.token, outputPath: target });
-        const actual = Number.isFinite(saved?.size) && saved.size > 0 ? saved.size : statSync(target).size;
+        if (typeof saved?.path === 'string' && saved.path !== '') savedPath = saved.path;
+        const actual = Number.isFinite(saved?.size) && saved.size > 0 ? saved.size : statSync(savedPath).size;
         if (actual > maxBytes) {
           unresolved.push(`视频 ${name}：超过大小上限`);
           continue;
@@ -1450,7 +1553,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       const framesDir = join(assetsDir, `${item.token}-frames`);
       const frames = await videoFrames({
         ffmpeg: limits.ffmpeg ?? 'ffmpeg',
-        input: target,
+        input: savedPath,
         outputDir: framesDir,
         count: framesPerVideo,
       });
@@ -1483,13 +1586,17 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
         json.summary.trim(),
         scenes,
         uncertain === '' ? '' : `不确定：\n${uncertain}`,
+        '（未分析音频）',
       ].filter((part) => part !== '').join('\n\n');
       extracted.push({ name, description });
+    }
+    if (list.length > maxCount) {
+      unresolved.push(`视频：超过 ${maxCount} 个上限的 ${list.length - maxCount} 个未处理`);
     }
     return { extracted, unresolved };
   }
 
-  async function enrichLinkDocument({ primary, xml, mainToken, limits = {}, assetsDir }) {
+  async function enrichLinkDocument({ primary, xml, mainToken, limits = {}, assetsDir, allowMediaDescribe = false }) {
     const structure = parseDocumentStructure(xml);
     const unresolved = [];
     const whiteboards = [];
@@ -1504,6 +1611,9 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
         unresolved.push(`画板 ${board.token}：读取失败`);
       }
     }
+    if (structure.whiteboards.length > 5) {
+      unresolved.push(`画板：超过 5 个上限的 ${structure.whiteboards.length - 5} 个未读取`);
+    }
 
     for (const sheet of structure.sheets.slice(0, 5)) {
       if (sheet.sheetId === '') {
@@ -1512,10 +1622,14 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       }
       try {
         const cells = await lark.readSheet({ token: sheet.token, sheetId: sheet.sheetId });
+        const rowCap = limits.maxSheetRows ?? 200;
+        if ((Array.isArray(cells) ? cells.length : 0) >= rowCap) {
+          unresolved.push(`内嵌表格 ${sheet.sheetId}：达到 ${rowCap} 行读取上限，可能已截断`);
+        }
         sheets.push({
           sheetId: sheet.sheetId,
           table: sheetToMarkdown(cells, {
-            maxRows: limits.maxSheetRows ?? 200,
+            maxRows: rowCap,
             maxCols: limits.maxSheetCols ?? 30,
           }),
         });
@@ -1523,10 +1637,16 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
         unresolved.push(`内嵌表格 ${sheet.sheetId}：读取失败`);
       }
     }
+    if (structure.sheets.length > 5) {
+      unresolved.push(`内嵌表格：超过 5 个上限的 ${structure.sheets.length - 5} 个未读取`);
+    }
 
-    const docLinks = extractDocLinks(primary, documentHosts)
-      .filter((link) => link.token !== mainToken)
-      .slice(0, limits.maxLinkedDocs ?? 3);
+    const allDocLinks = extractDocLinks(primary, documentHosts)
+      .filter((link) => link.token !== mainToken);
+    const docLinks = allDocLinks.slice(0, limits.maxLinkedDocs ?? 3);
+    if (allDocLinks.length > docLinks.length) {
+      unresolved.push(`关联文档：超过 ${docLinks.length} 篇上限的 ${allDocLinks.length - docLinks.length} 篇未读取`);
+    }
     for (const link of docLinks) {
       try {
         const doc = await lark.fetchDocument({ doc: link.url });
@@ -1550,12 +1670,18 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     const attachmentResult = await extractAttachments({ structure, assetsDir, limits });
     const attachments = attachmentResult.extracted;
     unresolved.push(...attachmentResult.unresolved);
-    const videoResult = await extractVideos({ structure, assetsDir, limits });
+    const videoResult = await extractVideos({
+      structure, assetsDir, limits, allowDescribe: allowMediaDescribe === true,
+    });
     const videos = videoResult.extracted;
     unresolved.push(...videoResult.unresolved);
 
+    const images = structure.images.slice(0, 50);
+    if (structure.images.length > images.length) {
+      unresolved.push(`图片：超过 50 张上限的 ${structure.images.length - images.length} 张未读取`);
+    }
     const supplement = renderSupplement({
-      images: structure.images.slice(0, 50),
+      images,
       whiteboards,
       sheets,
       linkedDocs,
@@ -1563,7 +1689,20 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       videos,
       unresolved,
     });
-    return composeDocument({ primary, supplement, maxBytes });
+    const markdown = composeDocument({ primary, supplement, maxBytes });
+    return {
+      markdown,
+      stats: {
+        tables: (String(xml ?? '').match(/<table\b/g) ?? []).length,
+        images: structure.images.length,
+        whiteboards: structure.whiteboards.length,
+        sheets: structure.sheets.length,
+        attachments: attachments.length,
+        videos: videos.length,
+        linkedDocs: linkedDocs.length,
+        unread: unresolved.length,
+      },
+    };
   }
 
   function collectDocMentions(cells) {
@@ -1582,8 +1721,9 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     return found;
   }
 
-  async function analyzeSheetLink({ message, link, actor }) {
-    const kind = 'analyze';
+  async function analyzeSheetLink({ message, link, actor, mode = 'analyze' }) {
+    const useModel = modelAllowed && mode === 'analyze';
+    const kind = useModel ? 'analyze' : 'extract';
     let info;
     try {
       info = await lark.getWorkbookInfo({ token: link.token });
@@ -1624,6 +1764,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
           message,
           link: { url: token, token, kind: 'docx', host: link.host },
           actor,
+          mode,
         });
       }
       return;
@@ -1648,12 +1789,16 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
         parts.push('（读取失败）', '');
         continue;
       }
+      const maxRows = limits.maxSheetRows ?? 200;
       const table = sheetToMarkdown(cells, {
-        maxRows: limits.maxSheetRows ?? 200,
+        maxRows,
         maxCols: limits.maxSheetCols ?? 30,
       });
       if (table.trim() !== '') {
         parts.push(table, '');
+        if ((Array.isArray(cells) ? cells.length : 0) >= maxRows) {
+          parts.push(`（表格读取达到 ${maxRows} 行上限，可能已截断）`, '');
+        }
         readable = true;
       } else {
         parts.push('（空表）', '');
@@ -1693,7 +1838,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       const sourcePath = join(sourceDir, 'document.md');
       writeFileSync(sourcePath, primary);
 
-      if (!modelAllowed) {
+      if (!useModel) {
         await executeExtract({ runId, cardMessageId, file, bytes, sourcePath });
         return;
       }
@@ -1704,12 +1849,13 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     }
   }
 
-  async function analyzeLink({ message, link, actor }) {
+  async function analyzeLink({ message, link, actor, mode = 'analyze' }) {
     if (link.kind === 'sheets') {
-      await analyzeSheetLink({ message, link, actor });
+      await analyzeSheetLink({ message, link, actor, mode });
       return;
     }
-    const kind = 'analyze';
+    const useModel = modelAllowed && mode === 'analyze';
+    const kind = useModel ? 'analyze' : 'extract';
     let fetched;
     try {
       fetched = await lark.fetchDocument({ doc: link.url });
@@ -1730,7 +1876,12 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     }
 
     const revisionId = Number.isInteger(fetched?.revisionId) ? fetched.revisionId : 0;
-    const key = `${link.token}:${revisionId}`;
+    // wiki links expose a node token while the fetch returns the underlying
+    // document id; dedupe and metadata must use the document id.
+    const docId = typeof fetched?.documentId === 'string' && fetched.documentId !== ''
+      ? fetched.documentId
+      : link.token;
+    const key = `${docId}:${revisionId}`;
     const existing = findReusableRun(key);
     if (existing !== undefined) {
       const url = existing.doc?.url ?? existing.ledger?.url ?? '';
@@ -1742,11 +1893,11 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
 
     let meta = { title: '' };
     try {
-      meta = await lark.getDocumentMeta({ token: link.token });
+      meta = await lark.getDocumentMeta({ token: docId });
     } catch (error) {
       logLine('warn', `m1 doc meta failed: ${error?.message ?? 'M1_DOC_META'}`);
     }
-    const fileName = cleanTitle(meta?.title) || titleOf(content) || `飞书文档 ${link.token.slice(-8)}`;
+    const fileName = cleanTitle(meta?.title) || titleOf(content) || `飞书文档 ${docId.slice(-8)}`;
     const file = { fileName, fileSize: bytes };
     const { run, cardMessageId } = await beginRun({ message, file, actor, kind });
     const runId = run.runId;
@@ -1756,7 +1907,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
         record.source = {
           kind: 'link',
           key,
-          docToken: link.token,
+          docToken: docId,
           revisionId,
           host: link.host,
           fileName,
@@ -1776,14 +1927,18 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       }
 
       let composed;
+      let enrichment = null;
       try {
-        composed = await enrichLinkDocument({
+        const enriched = await enrichLinkDocument({
           primary: content,
           xml,
           mainToken: link.token,
           limits: m1?.ingest ?? {},
           assetsDir: join(sourceDir, 'assets'),
+          allowMediaDescribe: useModel,
         });
+        composed = enriched.markdown;
+        enrichment = enriched.stats;
       } catch (error) {
         logLine('warn', `m1 enrichment failed: ${error?.message ?? 'M1_ENRICH_FAILED'}`);
         composed = composeDocument({ primary: content, maxBytes });
@@ -1792,6 +1947,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       const shown = { fileName, fileSize: finalBytes };
       store.update(runId, (record) => {
         record.file = shown;
+        record.enrichment = enrichment;
       });
       writeFileSync(join(sourceDir, 'structure.xml'), xml);
       const sourcePath = join(sourceDir, 'document.md');
@@ -1836,21 +1992,30 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       const window = activeWindow(actor);
       const addressed = hasTrigger(message, config?.triggerKeyword);
       const auto = window === undefined ? await isAutoSender(actor) : false;
+      const authorized = allowed.has(actor) || reviewers.has(actor);
       if (window === undefined && !addressed && !auto) return false;
-      if (addressed && window === undefined && !auto && !allowed.has(actor)) {
+      if (!authorized && window === undefined && !auto) {
         await notify(message.message_id, NOTICES.forbidden);
         return true;
       }
-      if (window !== undefined) pending.delete(actor);
+      if (window !== undefined && !authorized) {
+        pending.delete(actor);
+        await notify(message.message_id, NOTICES.forbidden);
+        return true;
+      }
       if (links.length > 1) {
         await notify(message.message_id, NOTICES.multipleLinks);
         return true;
       }
-      const started = slot.tryStart('m1-link', () => analyzeLink({ message, link: links[0], actor }));
+      const mode = window !== undefined ? window.mode : 'analyze';
+      const started = slot.tryStart('m1-link', () => analyzeLink({
+        message, link: links[0], actor, mode,
+      }));
       if (!started.accepted) {
         await notify(message.message_id, NOTICES.busy);
         return true;
       }
+      if (window !== undefined) pending.delete(actor);
       track(() => started.done);
       return true;
     }
@@ -1858,10 +2023,21 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     const file = extractFileAttachment(message);
     if (file === null) return false;
     const entry = activeWindow(actor);
+    const addressed = hasTrigger(message, config?.triggerKeyword);
     const passive = entry === undefined ? await isAutoSender(actor) : false;
-    if (entry === undefined && !passive) return false;
-    if (!allowed.has(actor) && !passive) return false;
-    if (entry !== undefined) pending.delete(actor);
+    const authorized = allowed.has(actor) || reviewers.has(actor);
+    if (entry === undefined && !passive) {
+      if (!addressed) return false;
+      if (!authorized) {
+        await notify(message.message_id, NOTICES.forbidden);
+        return true;
+      }
+    }
+    if (entry !== undefined && !authorized) {
+      pending.delete(actor);
+      await notify(message.message_id, NOTICES.forbidden);
+      return true;
+    }
 
     const mode = entry !== undefined ? entry.mode : (modelAllowed ? 'analyze' : 'extract');
     if (!allowedDocument(file.fileName)) {
@@ -1884,6 +2060,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       await notify(message.message_id, NOTICES.busy);
       return true;
     }
+    if (entry !== undefined) pending.delete(actor);
     track(() => started.done);
     return true;
   }
@@ -1894,6 +2071,9 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     // link or file from this actor is analyzed without another command.
     openWindow(actorId) {
       if (!enabled || typeof actorId !== 'string' || actorId === '') return { ok: false };
+      if (!allowed.has(actorId) && !reviewers.has(actorId)) {
+        return { ok: false, reason: 'forbidden' };
+      }
       const mode = modelAllowed ? 'analyze' : 'extract';
       pending.set(actorId, { expiresAt: clock() + PENDING_TTL_MS, mode });
       return { ok: true, mode };

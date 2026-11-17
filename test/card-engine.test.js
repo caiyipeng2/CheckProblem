@@ -35,7 +35,7 @@ function harness(overrides = {}) {
   let now = 1000;
   let batch = [message('om_question', '蔡龙 查询奖励逻辑 报错')];
   const state = overrides.state ?? initialState(0);
-  const replies = [], cards = [], updates = [], calls = [], saves = [], warnings = [], downloads = [];
+  const replies = [], cards = [], updates = [], calls = [], saves = [], warnings = [], downloads = [], recalls = [];
   const config = {
     chatId: 'oc_test', selfOpenId: 'ou_self', triggerKeyword: '蔡龙',
     fault: { keywords: ['报错', '报错日志', '崩溃', '闪退', '卡死', '卡住', '黑屏', '白屏', '进不去', '打不开', '没反应', '未到账', '没到账', '丢失', '异常', 'bug', '故障', '复现', '掉线', '支付失败', '充值失败'] },
@@ -50,6 +50,7 @@ function harness(overrides = {}) {
     replyCard: async (id, card) => { cards.push({ id, card }); return { messageId: 'om_card' }; },
     sendCard: async (chatId, card) => { cards.push({ id: 'om_intent_card', chatId, card }); return { messageId: 'om_intent_card' }; },
     updateCard: async (id, card) => { updates.push({ id, card }); },
+    recall: async (id) => { recalls.push(id); },
     getSenderName: async () => '确认人',
     downloadImage: async ({ messageId, fileKey, outputPath }) => {
       downloads.push({ messageId, fileKey, outputPath });
@@ -80,7 +81,7 @@ function harness(overrides = {}) {
       option, ...extra,
     };
   }
-  return { engine, state, config, replies, cards, updates, calls, saves, warnings, downloads, event,
+  return { engine, state, config, replies, cards, updates, calls, saves, warnings, downloads, recalls, event,
     setBatch: (value) => { batch = value; }, setNow: (value) => { now = value; } };
 }
 
@@ -1338,4 +1339,23 @@ test('completion posts one result card with the answer and the TAPD button', asy
   assert.equal(h.updates.at(-1).id, 'om_result');
   assert.match(JSON.stringify(h.updates.at(-1).card), /已提单：\[TAPD 42\]/);
   assert.match(JSON.stringify(h.updates.at(-1).card), /【复现】/, 'the answer survives the TAPD update');
+});
+
+test('a failed card query withdraws both the card and the failure notice', async () => {
+  const h = harness({
+    engine: {
+      runAnalysis: async () => {
+        throw new Error('boom');
+      },
+    },
+  });
+  await h.engine.tick();
+  h.engine.enqueueCardAction(h.event('start'));
+  await h.engine.tick();
+  await h.engine.whenIdle();
+
+  assert.equal(h.state.job, null);
+  assert.equal(h.state.reports.length, 0);
+  assert.match(h.replies.at(-1).text, /^分析失败：boom$/);
+  assert.deepEqual(h.recalls.sort(), ['om_card', 'om_text'].sort());
 });

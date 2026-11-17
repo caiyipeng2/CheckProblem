@@ -402,9 +402,18 @@ export function createEngine({
       const message = err instanceof Error ? err.message : String(err);
       log?.error?.(`analysis failed for ${triggerMessageId}: ${message}`);
       await cards?.finish(job, 'failed');
+      // A failed query leaves no trace in the group: withdraw the failed card
+      // and the error notice right after they are written.
+      if (job.card && typeof job.promptMessageId === 'string' && job.promptMessageId !== ''
+          && typeof lark.recall === 'function') {
+        try {
+          await lark.recall(job.promptMessageId);
+        } catch (recallError) {
+          log?.warn?.(`could not recall failed card: ${recallError?.message ?? recallError}`);
+        }
+      }
       const notice = await lark.reply(triggerMessageId, `分析失败：${message.slice(0, 200)}`);
-      // The failed card keeps the state for the operator; the error text would
-      // otherwise stay in the group, so withdraw it right after sending.
+      // The error text would otherwise stay in the group; withdraw it too.
       if (notice?.messageId && typeof lark.recall === 'function') {
         try {
           await lark.recall(notice.messageId);

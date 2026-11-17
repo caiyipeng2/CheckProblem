@@ -172,8 +172,15 @@ if (config.requirements && !config.dryRun) {
 }
 
 if (m1Enabled) {
-  m1 = createM1Runtime({ config, lark, slot: workSlot, clock: () => Date.now(), log }).requests;
-  log.info('m1 enabled (analysis, review, export, doc retention, TAPD cases)');
+  // A damaged M1 ledger must not take down troubleshooting and requirement
+  // splitting: the M1 flow is optional, so degrade instead of exiting.
+  try {
+    m1 = createM1Runtime({ config, lark, slot: workSlot, clock: () => Date.now(), log }).requests;
+    log.info('m1 enabled (analysis, review, export, doc retention, TAPD cases)');
+  } catch (error) {
+    log.error(`m1 disabled: ${error?.message ?? 'M1_STARTUP_FAILED'}`);
+    m1 = null;
+  }
 } else if (config.m1?.enabled) {
   log.info('m1 disabled by --dry-run');
 }

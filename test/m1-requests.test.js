@@ -69,7 +69,8 @@ function fileMessage(id, fileName, { sender = 'ou_sender', fileSize = 2048 } = {
 
 function makeHarness(t, {
   bridgeResult, bridgeGate, analyzeResult, analyzeRun = ANALYSIS_RUN, analyzeAnalysis = ANALYSIS,
-  m1Overrides = {}, larkOverrides = {}, docClient = null, tapdCases = null, withTapd = false, videoFrames = null,
+  m1Overrides = {}, larkOverrides = {}, bridgeOverrides = {}, docClient = null, tapdCases = null,
+  withTapd = false, videoFrames = null,
 } = {}) {
   const dir = tmpDir(t);
   const m1 = {
@@ -232,6 +233,7 @@ function makeHarness(t, {
       writeFileSync(output, JSON.stringify(handoff));
       return { ok: true, json: handoff };
     },
+    ...bridgeOverrides,
   };
   const slot = createWorkSlot();
   let now = 1_000_000;
@@ -1417,4 +1419,152 @@ test('an old run backfills the real document title before showing the case sourc
   assert.match(text, /转生需求文档3行/);
   assert.equal(text.includes('版本控制'), false);
   assert.equal(h.store.get(run.runId).source.title, '转生需求');
+});
+
+test('opening the result prompt replaces a pending review comment prompt', async (t) => {
+  const analysis = structuredClone(ANALYSIS);
+  analysis.provenance = { output_digest: 'a'.repeat(64) };
+  const h = makeHarness(t);
+  const run = draftedRun(h, { analysis });
+
+  assert.equal(h.requests.enqueue(cardEvent(run, 'changes_requested', { caseId: 'case-1' })), true);
+  await h.requests.whenIdle();
+  assert.equal(h.requests.enqueue(cardEvent(run, 'result', { caseId: 'case-1' })), true);
+  await h.requests.whenIdle();
+
+  assert.equal(await h.requests.handleMessage(replyMessage('BLOCKED 环境未就绪', run.cardMessageId)), true);
+  await h.requests.whenIdle();
+
+  assert.equal(h.bridgeCalls.some((call) => call.op === 'record'), true);
+  assert.equal(h.bridgeCalls.some((call) => call.op === 'review'), false);
+});
+
+test('confirming TAPD cases again never recreates finished cases', async (t) => {
+  const tapd = fakeTapd();
+  const h = makeHarness(t, { withTapd: true, tapdCases: tapd.client });
+  const run = draftedRun(h, { analysis: approvedAnalysis(2), projectId: 'weapon' });
+
+  h.requests.enqueue(cardEvent(run, 'tapd_cases_commit'));
+  await h.requests.whenIdle();
+  assert.equal(tapd.calls.create.length, 2);
+
+  const current = h.store.get(run.runId);
+  h.requests.enqueue(cardEvent(current, 'tapd_cases_commit'));
+  await h.requests.whenIdle();
+
+  assert.equal(tapd.calls.create.length, 2);
+  assert.match(ops(h.larkCalls, 'reply').at(-1).text, /M1_TAPD_NOTHING_TO_CREATE/);
+  const saved = h.store.get(run.runId);
+  assert.equal(saved.tapdCases['case-1'].tapdId, 'tc_1');
+  assert.equal(saved.tapdCases['case-2'].tapdId, 'tc_2');
+});
+
+test('a TAPD re-submit is refused while any case is unknown', async (t) => {
+  const tapd = fakeTapd({
+    onCreate: (index, payload) => {
+      if (payload.name.includes('case-2')) {
+        const error = new Error('unknown');
+        error.code = 'TAPD_UNKNOWN';
+        throw error;
+      }
+      return { caseId: 'tc_1' };
+    },
+  });
+  const h = makeHarness(t, { withTapd: true, tapdCases: tapd.client });
+  const run = draftedRun(h, { analysis: approvedAnalysis(2), projectId: 'weapon' });
+
+  h.requests.enqueue(cardEvent(run, 'tapd_cases_commit'));
+  await h.requests.whenIdle();
+  const attempted = tapd.calls.create.length;
+  assert.equal(attempted, 2);
+  let saved = h.store.get(run.runId);
+  assert.equal(saved.tapdCases['case-1'].status, 'done');
+  assert.equal(saved.tapdCases['case-2'].status, 'unknown');
+
+  h.requests.enqueue(cardEvent(saved, 'tapd_cases_commit'));
+  await h.requests.whenIdle();
+
+  assert.equal(tapd.calls.create.length, attempted);
+  assert.match(ops(h.larkCalls, 'reply').at(-1).text, /TAPD_UNKNOWN_PENDING/);
+  saved = h.store.get(run.runId);
+  assert.equal(saved.tapdCases['case-1'].tapdId, 'tc_1');
+});
+
+test('a crash during TAPD creation parks sending cases as unknown on flush', async (t) => {
+  const tapd = fakeTapd();
+  const h = makeHarness(t, { withTapd: true, tapdCases: tapd.client });
+  const run = draftedRun(h, { analysis: approvedAnalysis(1), projectId: 'weapon' });
+  h.store.update(run.runId, (record) => {
+    record.tapdCases = { 'case-1': { status: 'sending' } };
+  });
+
+  await h.requests.flush();
+
+  const saved = h.store.get(run.runId);
+  assert.equal(saved.tapdCases['case-1'].status, 'unknown');
+  assert.equal(saved.tapdCases['case-1'].error, 'M1_INTERRUPTED');
+  assert.match(JSON.stringify(lastCard(h.larkCalls)), /未确认 1/);
+});
+
+test('an export aborts instead of claiming PASS when the gap report fails', async (t) => {
+  const h = makeHarness(t, {
+    bridgeOverrides: {
+      async reportGaps() {
+        return { ok: false, code: 'M1_TIMEOUT' };
+      },
+    },
+  });
+  const run = draftedRun(h);
+
+  h.requests.enqueue(cardEvent(run, 'export'));
+  await h.requests.whenIdle();
+
+  assert.equal(ops(h.larkCalls, 'sendFile').length, 0);
+  assert.match(ops(h.larkCalls, 'reply').at(-1).text, /M1_GAP_UNAVAILABLE/);
+  assert.match(JSON.stringify(lastCard(h.larkCalls)), /生成失败/);
+});
+
+test('an unknown document is recovered by title at the next milestone', async (t) => {
+  const doc = fakeDocClient({
+    async findDoc(title) {
+      return { token: 'docx_found', url: 'https://x.feishu.cn/docx/found', title };
+    },
+  });
+  const h = makeHarness(t, { docClient: doc.client });
+  const run = draftedRun(h);
+  h.store.update(run.runId, (record) => {
+    record.doc = { status: 'unknown', title: 'M1 需求分析｜需求.docx｜2026-11-13 10:42' };
+  });
+  const current = h.store.get(run.runId);
+
+  h.requests.enqueue(cardEvent(current, 'approve', { caseId: 'case-1' }));
+  await h.requests.whenIdle();
+
+  const saved = h.store.get(run.runId);
+  assert.equal(saved.doc.status, 'ready');
+  assert.equal(saved.doc.token, 'docx_found');
+  assert.equal(saved.doc.recovered, true);
+  assert.equal(doc.calls.update[0].token, 'docx_found');
+  assert.equal(doc.calls.create.length, 0, 'no second document is created');
+});
+
+test('an approved case is terminal and is not reviewed twice', async (t) => {
+  const h = makeHarness(t);
+  const run = draftedRun(h, { analysis: approvedAnalysis(1) });
+
+  h.requests.enqueue(cardEvent(run, 'approve', { caseId: 'case-1' }));
+  await h.requests.whenIdle();
+
+  assert.equal(h.bridgeCalls.some((call) => call.op === 'review'), false);
+  assert.match(JSON.stringify(lastCard(h.larkCalls)), /M1_CASE_TERMINAL/);
+});
+
+test('TAPD callbacks are refused when TAPD is disabled', async (t) => {
+  const h = makeHarness(t);
+  const run = draftedRun(h);
+
+  h.requests.enqueue(cardEvent(run, 'tapd_cases_commit'));
+  await h.requests.whenIdle();
+
+  assert.match(ops(h.larkCalls, 'reply').at(-1).text, /M1_TAPD_NOT_CONFIGURED/);
 });

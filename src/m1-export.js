@@ -69,7 +69,7 @@ export function renderReportMarkdown({ run, analysis, gap, handoff } = {}) {
     '| --- | --- | --- |',
   ];
   for (const item of cases) {
-    lines.push(`| ${item.case_id} | ${String(item.title ?? '').replace(/\|/g, '\|')} | ${REVIEW_LABELS[item.review_status] ?? item.review_status} |`);
+    lines.push(`| ${item.case_id} | ${String(item.title ?? '').replace(/\r?\n/g, ' ').replace(/\|/g, '\\|')} | ${REVIEW_LABELS[item.review_status] ?? item.review_status} |`);
   }
   lines.push(
     '',

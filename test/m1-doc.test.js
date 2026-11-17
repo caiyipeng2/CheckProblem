@@ -246,3 +246,20 @@ test('a disabled document client never calls lark', async (t) => {
   assert.equal(await client.upsertLedger({ projectId: 'weapon', projectName: '武器店', entry: { runId: 'r' } }), undefined);
   assert.equal(calls.create.length + calls.update.length + calls.search.length, 0);
 });
+
+test('a pipe in a ledger row name stays inside its table cell', () => {
+  const doc = renderLedgerDoc({
+    projectName: '武器店',
+    entries: [{
+      runId: 'run-1',
+      name: '需求|一\n行',
+      status: 'drafted',
+      cases: 1,
+      approved: 0,
+      docUrl: '',
+      updatedAt: '2026-11-13 10:00',
+    }],
+  });
+
+  assert.equal(doc.includes('需求\\|一 行'), true);
+});

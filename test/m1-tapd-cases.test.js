@@ -84,3 +84,41 @@ test('an existing case needs both the exact name and the step marker', () => {
   assert.equal(caseExists(rows, { name, marker })?.id, '9');
   assert.equal(caseExists(rows, { name, marker: '[M1:x:y]' }), undefined);
 });
+
+test('a partial priority map keeps the documented defaults', () => {
+  const workspace = { ...WORKSPACE, priorityMap: { P0: '高' }, typeMap: undefined, type: undefined };
+  const low = buildCasePayload({
+    projectName: '武器店', case: { ...CASE, priority: 'P2', category: 'normal' }, analysisId: 'a1', workspace,
+  });
+  const high = buildCasePayload({
+    projectName: '武器店', case: { ...CASE, priority: 'P0', category: 'normal' }, analysisId: 'a1', workspace,
+  });
+
+  assert.equal(low.priority, '低');
+  assert.equal(low.type, '功能测试');
+  assert.equal(high.priority, '高');
+});
+
+test('a plan skips already created cases before spending the batch limit', () => {
+  const analysis = {
+    cases: [
+      APPROVED,
+      { ...APPROVED, case_id: 'case-2' },
+      { ...APPROVED, case_id: 'case-3' },
+    ],
+  };
+  const plan = planCaseBatch({
+    analysis,
+    workspace: WORKSPACE,
+    projectName: '武器店',
+    analysisId: 'a1',
+    limit: 1,
+    skip: ['case-1', 'case-2'],
+  });
+
+  assert.deepEqual(plan.ready.map((item) => item.caseId), ['case-3']);
+  assert.deepEqual(
+    plan.skipped.map((item) => [item.caseId, item.reason]),
+    [['case-1', 'ALREADY_CREATED'], ['case-2', 'ALREADY_CREATED']],
+  );
+});

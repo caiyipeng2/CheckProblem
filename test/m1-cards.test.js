@@ -381,3 +381,61 @@ test('a drafted card calls out coverage gaps', () => {
   }));
   assert.match(text, /覆盖缺口 2 个/);
 });
+
+test('a failed gap generation never renders as PASS', () => {
+  const card = buildGapCard({ runId: 'run-1', revision: 1, errorCode: 'M1_TIMEOUT' });
+  const text = JSON.stringify(card);
+
+  assert.match(text, /生成失败/);
+  assert.match(text, /M1_TIMEOUT/);
+  assert.equal(text.includes('状态：PASS'), false);
+  assert.equal(card.header.template, 'red');
+});
+
+test('the TAPD confirmation card shows the mapped fields and batch limit', () => {
+  const card = buildTapdConfirmCard({
+    plan: { ready: [{ caseId: 'case-1' }], skipped: [] },
+    projectName: '武器店',
+    workspaceId: '59180547',
+    categoryId: -1,
+    type: '功能测试',
+    limit: 50,
+    runId: 'run-1',
+    revision: 7,
+  });
+  const text = JSON.stringify(card);
+
+  assert.match(text, /功能测试/);
+  assert.match(text, /目录 -1/);
+  assert.match(text, /批次上限 50/);
+});
+
+test('a large TAPD batch shows unknown rows first and stays inside the card budget', () => {
+  const states = {};
+  const titles = {};
+  for (let index = 1; index <= 40; index += 1) {
+    states[`case-${index}`] = index === 40
+      ? { status: 'unknown', error: 'TAPD_UNKNOWN' }
+      : { status: 'done', tapdId: `tc_${index}` };
+    titles[`case-${index}`] = `用例${index}`;
+  }
+  const card = buildTapdCasesCard({ states, titles, runId: 'run-1', revision: 1 });
+  const text = JSON.stringify(card);
+
+  assert.match(text, /仅显示前 30 条/);
+  assert.ok(Buffer.byteLength(text) <= CARD_MAX_BYTES);
+  assert.ok(text.indexOf('用例40') < text.indexOf('用例1'));
+});
+
+test('the analysis card says when the document is not synced', () => {
+  const card = buildAnalysisCard({
+    status: 'drafted',
+    file: { fileName: '需求.docx', bytes: 1 },
+    summary: { counts: { cases: 1 } },
+    runId: 'run-1',
+    revision: 1,
+    docStatus: 'unknown',
+  });
+
+  assert.match(JSON.stringify(card), /文档未同步/);
+});

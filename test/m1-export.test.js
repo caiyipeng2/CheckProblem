@@ -57,3 +57,17 @@ test('the report summarizes reviews, results, gaps and handoff without source te
   assert.match(report, /build_id/);
   assert.equal(report.includes('原文机密内容'), false);
 });
+
+test('pipes and newlines in a case title stay inside the table cell', () => {
+  const report = renderReportMarkdown({
+    run: { file: { fileName: '需求.docx' }, status: 'reviewing' },
+    analysis: {
+      ...ANALYSIS,
+      cases: [{ ...ANALYSIS.cases[0], title: '打开|商店\n第二行' }],
+    },
+    gap: GAP,
+    handoff: HANDOFF,
+  });
+
+  assert.equal(report.includes('打开\\|商店 第二行'), true);
+});

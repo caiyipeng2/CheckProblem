@@ -44,26 +44,36 @@ export function buildCasePayload({ projectName, case: item, analysisId, workspac
     status: 'normal',
   };
 
-  const priorityMap = workspace.priorityMap ?? PRIORITY;
   if (typeof item.priority === 'string' && item.priority !== '') {
-    payload.priority = priorityMap[item.priority] ?? item.priority;
+    // A project map overrides single keys; unmapped keys keep the defaults.
+    payload.priority = workspace.priorityMap?.[item.priority]
+      ?? PRIORITY[item.priority]
+      ?? item.priority;
   }
   const mapped = workspace.typeMap?.[item.category];
   if (typeof mapped === 'string' && mapped !== '') payload.type = mapped;
   else if (typeof workspace.type === 'string' && workspace.type !== '') payload.type = workspace.type;
+  else payload.type = '功能测试';
 
   if (Number.isInteger(workspace.categoryId)) payload.category_id = workspace.categoryId;
   if (typeof workspace.creator === 'string' && workspace.creator !== '') payload.creator = workspace.creator;
   return payload;
 }
 
-export function planCaseBatch({ analysis, workspace, projectName, analysisId, limit = 50 } = {}) {
+export function planCaseBatch({
+  analysis, workspace, projectName, analysisId, limit = 50, skip = [],
+} = {}) {
   const cases = Array.isArray(analysis?.cases) ? analysis.cases : [];
+  const skipSet = new Set(Array.isArray(skip) ? skip : []);
   const ready = [];
   const skipped = [];
   for (const item of cases) {
     if (item.review_status !== 'APPROVED' || item.approved !== true) {
       skipped.push({ caseId: item.case_id, reason: 'NOT_APPROVED' });
+      continue;
+    }
+    if (skipSet.has(item.case_id)) {
+      skipped.push({ caseId: item.case_id, reason: 'ALREADY_CREATED' });
       continue;
     }
     if (ready.length >= limit) {

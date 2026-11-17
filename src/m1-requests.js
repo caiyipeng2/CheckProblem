@@ -63,6 +63,10 @@ const NOTICES = {
   promptExpired: '该操作已超时，请重新点击卡片。',
   invalidComment: '审核意见需要 1-500 字。',
   resultNeedsApproved: 'M1_RESULT_REQUIRES_APPROVED：PASS/FAIL 需要先通过该用例审核。',
+  gapUnavailable: 'M1_GAP_UNAVAILABLE：缺口报告生成失败，暂不能导出。',
+  handoffUnavailable: 'M1_HANDOFF_UNAVAILABLE：M0 交接生成失败，暂不能导出。',
+  tapdUnknownPending: 'TAPD_UNKNOWN_PENDING：存在未确认的用例，请先点「核对」。',
+  tapdBusy: 'TAPD_SENDING：已有用例正在创建，请稍后再试。',
 };
 
 const PROMPT_TTL_MS = 5 * 60 * 1000;
@@ -379,6 +383,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       runId,
       revision: latest.revision,
       docUrl: docState?.status === 'ready' ? docState.url : '',
+      docStatus: docState?.status ?? '',
       tapdReady: tapdReadyFor(latest, analysis),
     }));
     logLine('info', `m1 run ${runId} drafted (${counts.cases} cases)`);
@@ -469,6 +474,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
         runId: run.runId,
         revision: run.revision,
         docUrl: run.doc?.status === 'ready' ? run.doc.url : '',
+        docStatus: run.doc?.status ?? '',
         tapdReady: tapdReadyFor(run, analysis),
       }));
       return;
@@ -481,7 +487,13 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
         analysis, runId: current.runId, revision: current.revision, caseId: value.caseId,
         page: value.page, documentName: documentTitleOf(current),
       })
-      : buildCaseListCard({ analysis, runId: current.runId, revision: current.revision, page: value.page });
+      : buildCaseListCard({
+        analysis,
+        runId: current.runId,
+        revision: current.revision,
+        page: value.page,
+        pageSize: m1?.limits?.casePageSize,
+      });
     if (card !== null) await refreshCard(current.cardMessageId, card);
   }
 
@@ -499,7 +511,9 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       ? analysis.cases.find((item) => item.case_id === caseId)
       : undefined;
     if (current === undefined) return;
-    if (current.review_status === 'REJECTED' && decision !== 'rejected') {
+    // Approved and rejected are terminal: the detail card only offers the
+    // review buttons for pending/changes-requested cases.
+    if (current.review_status === 'REJECTED' || current.review_status === 'APPROVED') {
       const card = buildCaseDetailCard({
         analysis, runId, revision: run.revision, caseId, errorCode: 'M1_CASE_TERMINAL',
         documentName: documentTitleOf(run),
@@ -565,6 +579,9 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       page: value.page,
     });
     if (card === null) return;
+    // One card carries one prompt at a time: opening the review comment prompt
+    // invalidates a result prompt left on the same card, and vice versa.
+    resultPrompts.delete(run.cardMessageId);
     await refreshCard(run.cardMessageId, card);
     decisionPrompts.set(run.cardMessageId, {
       runId: run.runId,
@@ -582,6 +599,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       analysis, runId: run.runId, revision: run.revision, caseId: value.caseId, page: value.page,
     });
     if (card === null) return;
+    decisionPrompts.delete(run.cardMessageId);
     await refreshCard(run.cardMessageId, card);
     resultPrompts.set(run.cardMessageId, {
       runId: run.runId,
@@ -747,7 +765,15 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       handoff = undefined;
     }
     if (gap === undefined) gap = await runGapReport(run);
+    if (gap === undefined) {
+      await notify(run.messageId, NOTICES.gapUnavailable);
+      return;
+    }
     if (handoff === undefined) handoff = await runHandoff(run);
+    if (handoff === undefined) {
+      await notify(run.messageId, NOTICES.handoffUnavailable);
+      return;
+    }
 
     const exportDir = join(m1.paths.dir, run.runId, 'export');
     mkdirSync(exportDir, { recursive: true });
@@ -900,7 +926,22 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
   async function refreshDoc(runId) {
     if (doc === null) return;
     let run = store.get(runId);
-    if (!run || !run.doc || run.doc.status === 'unknown' || run.doc.status === 'disabled') return;
+    if (!run || !run.doc || run.doc.status === 'disabled') return;
+    if (run.doc.status === 'unknown') {
+      // A create whose outcome was unknown may still have produced a document.
+      // Try to take it over by its unique title before every milestone; never
+      // create a second document.
+      const title = typeof run.doc.title === 'string' ? run.doc.title : '';
+      const found = title !== '' && typeof doc.findDoc === 'function'
+        ? await doc.findDoc(title)
+        : undefined;
+      if (found === undefined) return;
+      run = store.update(runId, (r) => {
+        r.doc = {
+          status: 'ready', token: found.token, url: found.url, title, recovered: true,
+        };
+      });
+    }
     if (typeof run.doc.token !== 'string' || run.doc.token === '') return;
     const analysis = analysisOf(runId);
     if (analysis === undefined) return;
@@ -952,9 +993,22 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     store.update(runId, (record) => {
       record.tapdCases = {
         ...(record.tapdCases ?? {}),
-        [caseId]: { ...state, at: new Date(clock()).toISOString() },
+        [caseId]: { ...(record.tapdCases?.[caseId] ?? {}), ...state, at: new Date(clock()).toISOString() },
       };
     });
+  }
+
+  function tapdBlockedReason(states) {
+    const values = Object.values(states ?? {});
+    if (values.some((value) => value?.status === 'sending')) return NOTICES.tapdBusy;
+    if (values.some((value) => value?.status === 'unknown')) return NOTICES.tapdUnknownPending;
+    return '';
+  }
+
+  function doneCaseIds(states) {
+    return Object.entries(states ?? {})
+      .filter(([, value]) => value?.status === 'done')
+      .map(([caseId]) => caseId);
   }
 
   async function showTapdConfirm(run) {
@@ -965,17 +1019,27 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       await noticeFor(run, 'M1_TAPD_NOT_CONFIGURED');
       return;
     }
+    const states = run.tapdCases ?? {};
+    const blocked = tapdBlockedReason(states);
+    if (blocked !== '') {
+      await noticeFor(run, blocked);
+      return;
+    }
     const plan = planCaseBatch({
       analysis,
       workspace,
       projectName: workspace.projectName,
       analysisId: analysis.analysis_id,
       limit: m1?.limits?.maxCasesPerBatch ?? 50,
+      skip: doneCaseIds(states),
     });
     await refreshCard(run.cardMessageId, buildTapdConfirmCard({
       plan,
       projectName: workspace.projectName,
       workspaceId: workspace.workspaceId,
+      categoryId: workspace.categoryId,
+      type: workspace.type,
+      limit: m1?.limits?.maxCasesPerBatch ?? 50,
       runId: run.runId,
       revision: run.revision,
     }));
@@ -986,13 +1050,26 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     if (analysis === undefined) return;
     const workspace = tapdWorkspaceOf(run);
     if (workspace === undefined) return;
+    // Re-pressing the confirmation must never rewrite a finished case or
+    // resend an unknown one; only failed/pending entries may be attempted.
+    const states = run.tapdCases ?? {};
+    const blocked = tapdBlockedReason(states);
+    if (blocked !== '') {
+      await noticeFor(run, blocked);
+      return;
+    }
     const plan = planCaseBatch({
       analysis,
       workspace,
       projectName: workspace.projectName,
       analysisId: analysis.analysis_id,
       limit: m1?.limits?.maxCasesPerBatch ?? 50,
+      skip: doneCaseIds(states),
     });
+    if (plan.ready.length === 0) {
+      await noticeFor(run, 'M1_TAPD_NOTHING_TO_CREATE');
+      return;
+    }
 
     let stopped = false;
     let attempted = 0;
@@ -1878,6 +1955,10 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
           track(() => noticeFor(run, NOTICES.reviewerOnly));
           return true;
         }
+        if (m1?.tapd?.enabled !== true || tapdCases === null) {
+          track(() => noticeFor(run, 'M1_TAPD_NOT_CONFIGURED'));
+          return true;
+        }
         if (!REVIEWABLE.has(run.status)) {
           track(() => noticeFor(run, NOTICES.notReviewable));
           return true;
@@ -1948,6 +2029,32 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
             runId: run.runId,
           });
         await refreshCard(run.cardMessageId, card);
+      }
+      // A crash between writing `sending` and the TAPD reply leaves a case
+      // forever "in flight". Park it as unknown so the read-only reconcile can
+      // decide, exactly like a network timeout.
+      for (const run of store.list()) {
+        const sending = Object.entries(run.tapdCases ?? {})
+          .filter(([, value]) => value?.status === 'sending')
+          .map(([caseId]) => caseId);
+        if (sending.length === 0) continue;
+        let latest = run;
+        try {
+          for (const caseId of sending) {
+            updateTapdState(run.runId, caseId, { status: 'unknown', error: 'M1_INTERRUPTED' });
+          }
+          latest = store.get(run.runId) ?? run;
+        } catch (error) {
+          logLine('error', `m1 tapd recovery failed: ${error?.message ?? 'M1_STORE'}`);
+          continue;
+        }
+        const recoveredAnalysis = artifactSafe(run.runId, 'analysis');
+        await refreshCard(latest.cardMessageId, buildTapdCasesCard({
+          states: latest.tapdCases ?? {},
+          titles: titlesOf(recoveredAnalysis),
+          runId: latest.runId,
+          revision: latest.revision,
+        }));
       }
     },
     async whenIdle() {

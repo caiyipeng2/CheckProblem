@@ -131,7 +131,7 @@ const ANALYSIS_TEMPLATES = {
 };
 
 export function buildAnalysisCard({
-  status, file = {}, summary = {}, errorCode = '', runId = '', revision = 0, docUrl = '', tapdReady = false,
+  status, file = {}, summary = {}, errorCode = '', runId = '', revision = 0, docUrl = '', docStatus = '', tapdReady = false,
 } = {}) {
   const label = ANALYSIS_LABELS[status];
   if (label === undefined) throw new Error('UNKNOWN_M1_STATUS');
@@ -172,6 +172,10 @@ export function buildAnalysisCard({
     ]));
     if (typeof docUrl === 'string' && docUrl.startsWith('https://')) {
       elements.push(buttonRow([linkButton('打开文档', docUrl)]));
+    } else if (docStatus === 'unknown') {
+      elements.push(div('文档未同步：创建结果未知，会在下次里程碑自动找回。'));
+    } else if (docStatus === 'stale') {
+      elements.push(div('文档未同步：上次更新失败，会在下次里程碑重试。'));
     }
     if (tapdReady === true) {
       elements.push(buttonRow([
@@ -466,12 +470,14 @@ function gapTotals(gap) {
 export function buildGapCard({ gap, runId, revision = 0, errorCode = '' } = {}) {
   const reasons = Array.isArray(gap?.blocked_reason) ? gap.blocked_reason : [];
   const blocked = reasons.length > 0;
+  const failed = errorCode !== '' && gap === undefined;
+  const statusLabel = failed ? '生成失败' : blocked ? 'BLOCKED' : 'PASS';
   const totals = gapTotals(gap);
   const manual = gap?.manual_result_summary ?? {};
   buttonSeq = 0;
 
   const elements = [
-    div(`状态：${blocked ? 'BLOCKED' : 'PASS'}`),
+    div(`状态：${statusLabel}`),
     div(`计划用例 ${totals.planned || Number(gap?.planned_cases) || 0} · 已审 ${totals.reviewed}`
       + ` · 已通过 ${totals.approved} · 已执行 ${totals.executed}`),
     div(`结果：通过 ${Number(manual.pass) || 0} · 失败 ${Number(manual.fail) || 0}`
@@ -481,6 +487,7 @@ export function buildGapCard({ gap, runId, revision = 0, errorCode = '' } = {}) 
     elements.push(div(`阻塞原因：${reasons.map((reason) => GAP_REASONS[reason] ?? clip(reason, 40)).join('、')}`));
   }
   if (errorCode) elements.push(div(`上次生成失败：${clip(errorCode, 60)}`));
+  if (failed) elements.push(div('报告未生成，不能把当前状态当作 PASS；请点「重新生成」。'));
   elements.push(buttonRow([
     actionButton('分析摘要', actionValue('summary', { runId, revision })),
     actionButton('重新生成', actionValue('gaps', { runId, revision })),
@@ -492,9 +499,9 @@ export function buildGapCard({ gap, runId, revision = 0, errorCode = '' } = {}) 
 
   return cardShell({
     title: 'M1 缺口报告',
-    subtitle: blocked ? `BLOCKED · ${reasons.length} 项原因` : 'PASS',
-    template: blocked ? 'orange' : 'green',
-    summary: `M1 缺口报告 · ${blocked ? 'BLOCKED' : 'PASS'}`,
+    subtitle: failed ? '生成失败' : blocked ? `BLOCKED · ${reasons.length} 项原因` : 'PASS',
+    template: failed ? 'red' : blocked ? 'orange' : 'green',
+    summary: `M1 缺口报告 · ${statusLabel}`,
     elements,
   });
 }
@@ -539,15 +546,18 @@ export function buildHandoffCard({ handoff, runId, revision = 0, errorCode = '' 
 const TAPD_LABELS = { done: '成功', failed: '失败', unknown: '未确认', sending: '创建中' };
 
 export function buildTapdConfirmCard({
-  plan, projectName, workspaceId, runId, revision = 0,
+  plan, projectName, workspaceId, categoryId, type, limit = 50, runId, revision = 0,
 } = {}) {
   const ready = Array.isArray(plan?.ready) ? plan.ready.length : 0;
   const skipped = Array.isArray(plan?.skipped) ? plan.skipped.length : 0;
+  const created = (Array.isArray(plan?.skipped) ? plan.skipped : [])
+    .filter((item) => item?.reason === 'ALREADY_CREATED').length;
   buttonSeq = 0;
 
   const elements = [
     div(`目标：${clip(projectName, 60)}（workspace ${clip(workspaceId, 20)}）`),
-    div(`待创建 ${ready} 条 · 跳过 ${skipped} 条`),
+    div(`字段：类型 ${clip(type, 20) || '默认'} · 目录 ${Number.isInteger(categoryId) ? categoryId : '默认'} · 批次上限 ${Number(limit) || 50}`),
+    div(`待创建 ${ready} 条 · 跳过 ${skipped} 条${created > 0 ? `（已创建 ${created} 条）` : ''}`),
     div('只创建已通过审核的用例；未通过或超过批次上限的用例会跳过。'),
     div('TAPD 没有删除测试用例的接口；结果未知时不会自动重试。'),
     buttonRow([
@@ -571,12 +581,18 @@ export function buildTapdCasesCard({ states, titles, runId, revision = 0 } = {})
   const entries = Object.entries(states ?? {});
   const count = (status) => entries.filter(([, value]) => value?.status === status).length;
   const unknown = count('unknown');
+  const sending = count('sending');
+  const RANK = { unknown: 0, failed: 1, sending: 2, done: 3 };
+  const sorted = [...entries].sort((left, right) => (
+    (RANK[left[1]?.status] ?? 9) - (RANK[right[1]?.status] ?? 9)
+  ));
+  const visible = sorted.slice(0, 30);
   buttonSeq = 0;
 
   const elements = [
-    div(`成功 ${count('done')} · 失败 ${count('failed')} · 未确认 ${unknown}`),
+    div(`成功 ${count('done')} · 失败 ${count('failed')} · 创建中 ${sending} · 未确认 ${unknown}`),
   ];
-  for (const [caseId, value] of entries) {
+  for (const [caseId, value] of visible) {
     const title = clip(titles?.[caseId], 40) || clip(caseId, 40);
     const suffix = value?.status === 'done' && value.tapdId ? `（ID ${clip(value.tapdId, 30)}）` : '';
     const reason = value?.status === 'failed' || value?.status === 'unknown'
@@ -584,18 +600,23 @@ export function buildTapdCasesCard({ states, titles, runId, revision = 0 } = {})
       : '';
     elements.push(div(`${title}：${TAPD_LABELS[value?.status] ?? clip(value?.status, 20)}${suffix}${reason}`));
   }
+  if (entries.length > visible.length) {
+    elements.push(div(`仅显示前 ${visible.length} 条（按未确认、失败优先），共 ${entries.length} 条。`));
+  }
   if (unknown > 0) {
     elements.push(div('未确认的用例请点「核对」按名称与标记重新查询；不要重复创建。'));
   }
   elements.push(buttonRow([
-    actionButton('核对', actionValue('tapd_cases_check', { runId, revision }), { disabled: unknown === 0 }),
+    actionButton('核对', actionValue('tapd_cases_check', { runId, revision }), {
+      disabled: unknown === 0 && sending === 0,
+    }),
     actionButton('分析摘要', actionValue('summary', { runId, revision })),
   ]));
 
   return cardShell({
     title: 'M1 → TAPD 测试用例',
     subtitle: `成功 ${count('done')} · 未确认 ${unknown}`,
-    template: unknown > 0 ? 'orange' : 'green',
+    template: unknown > 0 || sending > 0 ? 'orange' : 'green',
     summary: `M1 → TAPD 测试用例 · 成功 ${count('done')}`,
     elements,
   });

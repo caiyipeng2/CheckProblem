@@ -78,7 +78,7 @@ function runStatusLabel(value) {
 }
 
 function cell(value) {
-  return clip(value, 300).replace(/\|/g, '\|').replace(/\r?\n/g, ' ');
+  return clip(value, 300).replace(/\r?\n/g, ' ').replace(/\|/g, '\\|');
 }
 
 const OPENING = new Set(['「', '『', '（', '(', '“']);
@@ -452,5 +452,5 @@ export function createM1Doc({ settings, dir, lark, clock = () => Date.now(), log
     return record;
   }
 
-  return { createDoc, updateDoc, upsertLedger };
+  return { createDoc, updateDoc, upsertLedger, findDoc };
 }

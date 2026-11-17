@@ -785,3 +785,22 @@ test('a running analysis is never replaced by a new question', async () => {
   assert.equal(analyses.length, 1, 'the running analysis is the only one, and it finishes');
   assert.deepEqual(h.state.lastSeen, { createTimeMs: 300, messageId: 'om_3' });
 });
+
+test('a live poll reports a heartbeat at most every ten minutes', async () => {
+  // A dead or hung poller used to be invisible: the log simply stopped. The
+  // heartbeat proves the poll itself is running, without one line per 15s tick.
+  const h = harness();
+  h.setBatch([]);
+  await h.engine.tick();
+  const heartbeats = () => h.logs.info.filter((line) => line.includes('poll ok')).length;
+  assert.equal(heartbeats(), 1);
+
+  h.setNow(NOW + 5 * 60_000);
+  await h.engine.tick();
+  assert.equal(heartbeats(), 1, 'five minutes is inside the interval');
+
+  h.setNow(NOW + 11 * 60_000);
+  await h.engine.tick();
+  assert.equal(heartbeats(), 2);
+  assert.match(h.logs.info.find((line) => line.includes('poll ok')), /cursor=\d+ job=none/);
+});

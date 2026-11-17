@@ -25,6 +25,9 @@ import { createWorkSlot } from './work-slot.js';
 // exceeds a handful of lines and a wider page keeps the cursor honest.
 const PAGE_SIZE = 50;
 
+// One line per ten minutes proves the poll is alive without one line per tick.
+const HEARTBEAT_INTERVAL_MS = 10 * 60 * 1000;
+
 // One group line must not dominate the prompt.
 const CONTEXT_LINE_CHARS = 200;
 
@@ -126,6 +129,7 @@ export function createEngine({
   }
   let inFlight = false;
   let firstTick = true;
+  let lastPollOkAt = 0;
   // Boundary of the running tick, and whether one skipped tick has already
   // been reported for this overlap.
   let tickStartedAt = 0;
@@ -331,6 +335,10 @@ export function createEngine({
       await cards?.processPending();
       const messages = await lark.listMessages(config.chatId, { pageSize: PAGE_SIZE });
       const batch = Array.isArray(messages) ? messages : [];
+      if (now - lastPollOkAt >= HEARTBEAT_INTERVAL_MS) {
+        lastPollOkAt = now;
+        log?.info?.(`poll ok cursor=${state.lastSeen.createTimeMs} job=${state.job?.status ?? 'none'}`);
+      }
       const unseen = batch.filter((m) => isUnseen(state.lastSeen, m));
 
       if (state.job?.status === 'awaiting') {

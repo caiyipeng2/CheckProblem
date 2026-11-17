@@ -169,8 +169,8 @@ export function buildResultCard({ job, projects, tapd = null } = {}) {
 
   const build = (resultText, clipped) => {
     const elements = [
-      text(`${selectedProject?.name ?? job.projectId ?? ''}${job.branch ? ` · ${job.branch}` : ''}`
-        + (job.provenance ? ` · ${job.provenance}` : '')),
+      // The answer footer already carries the provenance; keep this line short.
+      text(`${selectedProject?.name ?? job.projectId ?? ''}${job.branch ? ` · ${job.branch}` : ''}`),
       { ...row([column([
         { tag: 'markdown', content: '**原问题**' },
         text(String(job.question ?? '').slice(0, 300)),

@@ -101,5 +101,54 @@
       }
     ]
   },
-  "dryRun": false
+  "dryRun": false,
+  "intake": {
+    "eventChats": [
+      "oc_36fa4cf1bb26ecd698dc2e5db569b5d5"
+    ]
+  },
+  "m1": {
+    "enabled": true,
+    "allowedSenders": [
+      "ou_5c0950495c90be242b55e80eb847c7e7"
+    ],
+    "reviewers": [
+      "ou_5c0950495c90be242b55e80eb847c7e7"
+    ],
+    "documentHosts": [
+      "hellowd.feishu.cn"
+    ],
+    "auto": {
+      "enabled": true,
+      "senders": [
+        "南柯",
+        "丁可",
+        "ou_f7dcdb24565eb446b1cf9f7958b937f1",
+        "张远瞻"
+      ]
+    },
+    "python": {
+      "executable": "python",
+      "packageRoot": "E:/Ai-Test-Agent",
+      "providerConfig": "E:/lark-code-agent/state/m1-provider.json",
+      "timeoutSec": 900
+    },
+    "model": {
+      "allow": true
+    },
+    "storeDir": "state/m1",
+    "doc": {
+      "enabled": true,
+      "folderToken": "",
+      "ledgerTitle": "M1 分析台账",
+      "linkShareEntity": "tenant_editable",
+      "externalAccess": false
+    },
+    "ingest": {
+      "maxIndexDocs": 5,
+      "maxVideoBytes": 104857600,
+      "framesPerVideo": 6,
+      "ffmpeg": "E:/Tools/ffmpeg-8.1.1-essentials_build/bin/ffmpeg.exe"
+    }
+  }
 }

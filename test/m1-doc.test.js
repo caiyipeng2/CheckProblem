@@ -44,7 +44,7 @@ function tmpDir(t) {
 }
 
 function fakeLark(overrides = {}) {
-  const calls = { create: [], update: [], search: [] };
+  const calls = { create: [], update: [], search: [], share: [] };
   const lark = {
     async createDocument({ title, content, folderToken, format }) {
       calls.create.push({ title, content, folderToken, format });
@@ -53,6 +53,10 @@ function fakeLark(overrides = {}) {
     async updateDocument({ doc, content, format }) {
       calls.update.push({ doc, content, format });
       return { documentId: doc };
+    },
+    async setDocPublicPermission({ token, type, linkShareEntity, externalAccess }) {
+      calls.share.push({ token, type, linkShareEntity, externalAccess });
+      return undefined;
     },
     async searchDocuments({ query }) {
       calls.search.push({ query });
@@ -190,6 +194,9 @@ test('creating a document returns ready, or recovers by title when the result is
   assert.deepEqual(ready, { status: 'ready', token: 'docx_1', url: 'https://x.feishu.cn/docx/docx_1', title: 'T1' });
   assert.equal(calls.create.length, 1);
   assert.equal(calls.create[0].format, 'xml');
+  assert.deepEqual(calls.share[0], {
+    token: 'docx_1', type: 'docx', linkShareEntity: 'tenant_editable', externalAccess: false,
+  });
 
   const failing = fakeLark({
     async createDocument() {
@@ -203,6 +210,7 @@ test('creating a document returns ready, or recovers by title when the result is
   assert.deepEqual(await recovered.createDoc({ title: 'T2', content: 'C2' }), {
     status: 'ready', token: 'docx_found', url: 'https://x/docx/found', title: 'T2', recovered: true,
   });
+  assert.equal(failing.calls.share[0].token, 'docx_found');
 });
 
 test('an unrecoverable create is unknown and an update failure is stale', async (t) => {

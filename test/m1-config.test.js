@@ -73,7 +73,10 @@ test('a disabled block normalizes to defaults without requiring identities', () 
   assert.equal(m1.python.timeoutMs, 300_000);
   assert.equal(m1.python.extractTimeoutMs, 120_000);
   assert.equal(m1.tapd, undefined);
-  assert.deepEqual(m1.doc, { enabled: true, folderToken: '', ledgerTitle: 'M1 分析台账' });
+  assert.deepEqual(m1.doc, {
+    enabled: true, folderToken: '', ledgerTitle: 'M1 分析台账',
+    linkShareEntity: 'tenant_editable', externalAccess: false,
+  });
   assert.deepEqual(m1.limits, {
     maxDocumentBytes: 20 * 1024 * 1024,
     maxCasesPerBatch: 50,

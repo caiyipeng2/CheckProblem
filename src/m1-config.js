@@ -184,13 +184,19 @@ function normalizeDefectQuery(raw) {
   };
 }
 
+const DOC_SHARE_TIERS = new Set(['tenant_readable', 'tenant_editable', 'anyone_readable', 'anyone_editable', 'closed']);
+
 function normalizeDoc(raw) {
   if (raw === undefined) raw = {};
   if (!isPlainObject(raw)) fail('doc', 'must be an object');
+  const linkShareEntity = raw.linkShareEntity === undefined ? 'tenant_editable' : raw.linkShareEntity;
+  if (!DOC_SHARE_TIERS.has(linkShareEntity)) fail('doc.linkShareEntity', 'must be a valid drive link share tier');
   return {
     enabled: bool(raw.enabled, 'doc.enabled', true),
     folderToken: optionalText(raw.folderToken, 'doc.folderToken'),
     ledgerTitle: raw.ledgerTitle === undefined ? 'M1 分析台账' : requiredString(raw.ledgerTitle, 'doc.ledgerTitle'),
+    linkShareEntity,
+    externalAccess: bool(raw.externalAccess, 'doc.externalAccess', false),
   };
 }
 

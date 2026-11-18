@@ -366,11 +366,28 @@ export function createM1Doc({ settings, dir, lark, clock = () => Date.now(), log
     }
   }
 
+  async function shareDoc(token) {
+    if (!enabled || typeof token !== 'string' || token === ''
+        || typeof lark?.setDocPublicPermission !== 'function') return;
+    try {
+      await lark.setDocPublicPermission({
+        token,
+        type: 'docx',
+        linkShareEntity: settings?.linkShareEntity ?? 'tenant_editable',
+        externalAccess: settings?.externalAccess === true,
+      });
+    } catch (error) {
+      // The document itself is already created; sharing is best effort.
+      logLine('warn', `m1 doc share failed: ${error?.message ?? 'M1_DOC_SHARE'}`);
+    }
+  }
+
   async function createDoc({ title, content, format = 'markdown' }) {
     if (!enabled) return { status: 'disabled', title };
     try {
       const created = await lark.createDocument({ title, content, folderToken, format });
       if (created?.documentId && created?.url) {
+        await shareDoc(created.documentId);
         return { status: 'ready', token: created.documentId, url: created.url, title };
       }
     } catch (error) {
@@ -378,6 +395,7 @@ export function createM1Doc({ settings, dir, lark, clock = () => Date.now(), log
     }
     const found = await findDoc(title);
     if (found !== undefined) {
+      await shareDoc(found.token);
       return { status: 'ready', token: found.token, url: found.url, title, recovered: true };
     }
     return { status: 'unknown', title };

@@ -441,6 +441,35 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
         .filter((item) => item.token !== '');
     },
 
+    // Generated M1 documents are shared with everyone in the tenant who gets
+    // the link. The caller passes the verified tier from config; this method
+    // never invents a broader scope.
+    async setDocPublicPermission({
+      token, type = 'docx', linkShareEntity = 'tenant_editable', externalAccess = false,
+    } = {}) {
+      const safeToken = requireSafeId('fileToken', token);
+      const types = new Set(['doc', 'docx', 'sheet', 'bitable', 'file', 'wiki', 'mindnote', 'minutes', 'slides']);
+      const safeType = types.has(type) ? type : 'docx';
+      const tiers = new Set(['tenant_readable', 'tenant_editable', 'anyone_readable', 'anyone_editable', 'closed']);
+      const tier = tiers.has(linkShareEntity) ? linkShareEntity : 'tenant_editable';
+      const body = {
+        link_share_entity: tier,
+        external_access: tier.startsWith('anyone') || externalAccess === true,
+        comment_entity: 'anyone_can_view',
+      };
+      if (dryRun) {
+        log?.info?.(`[dry-run] share ${safeType} ${safeToken} ${tier}`);
+        return;
+      }
+      await call([
+        'drive', 'permission.public', 'patch',
+        '--token', safeToken,
+        '--type', safeType,
+        '--data', JSON.stringify(body),
+        '--yes',
+      ], undefined, IDENTITY);
+    },
+
     async reply(messageId, text) {
       const safeMessageId = requireSafeId('messageId', messageId);
       if (dryRun) {

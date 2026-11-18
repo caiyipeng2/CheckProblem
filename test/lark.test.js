@@ -734,3 +734,20 @@ test('listMessagesAsBot reads the group page with the bot identity', async () =>
   assert.equal(flag(calls[0].args, '--as'), 'bot');
   assert.equal(jsonFlag(calls[0].args, '--params').container_id, 'oc_x');
 });
+
+test('setDocPublicPermission shares a docx with the chosen tier', async () => {
+  const { calls, run } = capture(() => envelope({}));
+  await createLark({ run }).setDocPublicPermission({
+    token: 'docx_1', type: 'docx', linkShareEntity: 'tenant_editable', externalAccess: false,
+  });
+
+  const args = calls[0].args;
+  assert.deepEqual(args.slice(0, 3), ['drive', 'permission.public', 'patch']);
+  assert.equal(flag(args, '--token'), 'docx_1');
+  assert.equal(flag(args, '--type'), 'docx');
+  assert.equal(args.includes('--yes'), true);
+  assert.equal(flag(args, '--as'), 'user');
+  const body = JSON.parse(flag(args, '--data'));
+  assert.equal(body.link_share_entity, 'tenant_editable');
+  assert.equal(body.external_access, false);
+});

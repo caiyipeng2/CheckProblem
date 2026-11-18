@@ -88,7 +88,9 @@
     "doc": {
       "enabled": true,
       "folderToken": "",
-      "ledgerTitle": "M1 分析台账"
+      "ledgerTitle": "M1 分析台账",
+      "linkShareEntity": "tenant_editable",
+      "externalAccess": false
     },
     "documentHosts": [
       "hellowd.feishu.cn"

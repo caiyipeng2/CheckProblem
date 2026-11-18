@@ -10,7 +10,7 @@
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { extractPlainText, extractImageKeys, hasTrigger, classifyConfirmation, isUnseen } from './trigger.js';
+import { extractPlainText, extractImageKeys, hasTrigger, classifyConfirmation, isUnseen, timeOf } from './trigger.js';
 import { markSeen } from './state.js';
 import { buildPrompt } from './analyze.js';
 import {
@@ -63,6 +63,70 @@ export function createEngine({
     config, state, lark, listBranches, clock, saveState, log, runJob, tapd,
     slot: workSlot, canStart: () => startReady,
   }) : null;
+
+  // Event-driven groups keep their own job inside state.jobs. The primary poll
+  // chat keeps state.job untouched until the full event-driven switch.
+  if (!state.jobs || typeof state.jobs !== 'object') state.jobs = {};
+  const eventChats = new Set(
+    (Array.isArray(config.intake?.eventChats) ? config.intake.eventChats : [])
+      .filter((id) => typeof id === 'string' && id !== ''),
+  );
+  const eventCoordinators = new Map();
+
+  function stateForChat(chatId) {
+    return new Proxy({}, {
+      get(_target, prop) {
+        if (prop === 'job') return state.jobs[chatId] ?? null;
+        return state[prop];
+      },
+      set(_target, prop, value) {
+        if (prop === 'job') {
+          if (value === null || value === undefined) delete state.jobs[chatId];
+          else state.jobs[chatId] = value;
+          return true;
+        }
+        state[prop] = value;
+        return true;
+      },
+    });
+  }
+
+  function coordinatorFor(chatId) {
+    if (chatId === config.chatId) return cards;
+    if (!cards) return null;
+    if (!eventCoordinators.has(chatId)) {
+      eventCoordinators.set(chatId, createCardRequests({
+        config,
+        state: stateForChat(chatId),
+        lark,
+        listBranches,
+        clock,
+        saveState: () => saveState(state),
+        log,
+        runJob,
+        tapd,
+        slot: workSlot,
+        canStart: () => startReady,
+        chatId,
+      }));
+    }
+    return eventCoordinators.get(chatId);
+  }
+
+  function eventJobOf(chatId) {
+    return state.jobs[chatId] ?? null;
+  }
+
+  function jobOf(chatId) {
+    return chatId === config.chatId ? state.job : eventJobOf(chatId);
+  }
+
+  function markChatSeen(chatId, message) {
+    state.chats = state.chats ?? {};
+    state.chats[chatId] = {
+      lastSeen: { createTimeMs: timeOf(message), messageId: String(message.message_id) },
+    };
+  }
 
   // Analyses started from the poll loop run in the background (one tick must not
   // block the group for minutes), so the engine keeps their promises for
@@ -157,16 +221,22 @@ export function createEngine({
     faultKeywords,
   });
 
-  async function startBugJob({ originMessageId, question, context, images }) {
-    if (state.job) {
+  async function startBugJob({ chatId = config.chatId, originMessageId, question, context, images }) {
+    if (jobOf(chatId)) {
       await notice(originMessageId, WORK_BUSY_NOTICE);
       return false;
     }
-    if (cards) {
-      state.job = await cards.create({ triggerMessageId: originMessageId, question, context, images });
+    const coordinator = coordinatorFor(chatId);
+    if (coordinator) {
+      const job = await coordinator.create({
+        chatId, triggerMessageId: originMessageId, question, context, images,
+      });
+      if (chatId === config.chatId) state.job = job;
+      else state.jobs[chatId] = job;
     } else {
       const prompt = await lark.reply(originMessageId, CONFIRM_PROMPT);
-      state.job = {
+      const job = {
+        chatId,
         status: 'awaiting',
         triggerMessageId: originMessageId,
         question,
@@ -176,32 +246,34 @@ export function createEngine({
         expiresAt: clock() + config.confirmTimeoutSec * 1000,
         confirmer: null,
       };
+      if (chatId === config.chatId) state.job = job;
+      else state.jobs[chatId] = job;
     }
     saveState(state);
     return true;
   }
 
-  async function askIntent(message, batch) {
+  async function askIntent(message, batch, chatId = message?.chat_id ?? config.chatId) {
     const index = batch.indexOf(message);
     const contextMessages = batch.slice(Math.max(0, index - config.contextMessages), index);
     const context = contextMessages.map(contextLine);
     const images = uniqueRefs([...contextMessages, message].flatMap(imageRefsOf));
     const question = extractPlainText(message).trim();
 
-    if (!cards) {
+    if (!coordinatorFor(chatId)) {
       await lark.reply(message.message_id, INTENT_TEXT);
       return;
     }
     const card = buildIntentCard({
       originMessageId: message.message_id,
-      chatId: config.chatId,
+      chatId,
       question,
       allowRequirements: (Array.isArray(config.m1?.allowedSenders) && config.m1.allowedSenders.includes(senderId(message)))
         || (Array.isArray(config.m1?.reviewers) && config.m1.reviewers.includes(senderId(message))),
     });
     let sent;
     try {
-      sent = await lark.sendCard(config.chatId, card);
+      sent = await lark.sendCard(chatId, card);
     } catch (err) {
       log?.warn?.(`intent card failed: ${err?.message ?? err}`);
       await lark.reply(message.message_id, INTENT_TEXT);
@@ -211,7 +283,7 @@ export function createEngine({
     if (cardMessageId !== '') {
       intentRequests.set(cardMessageId, {
         originMessageId: message.message_id,
-        chatId: config.chatId,
+        chatId,
         actorId: senderId(message),
         question,
         context,
@@ -259,6 +331,7 @@ export function createEngine({
     if (value.action === 'fault') {
       await lark.updateCard(value.messageId, buildIntentResolvedCard({ action: 'fault' })).catch(() => {});
       await startBugJob({
+        chatId: request.chatId,
         originMessageId: request.originMessageId,
         question: request.question,
         context: request.context,
@@ -276,6 +349,126 @@ export function createEngine({
       return;
     }
     await lark.updateCard(value.messageId, buildIntentHelpCard({ originMessageId: request.originMessageId })).catch(() => {});
+  }
+
+  async function handleEventMessage(message, { batch } = {}) {
+    const chatId = typeof message?.chat_id === 'string' ? message.chat_id : '';
+    if (chatId === '' || chatId === config.chatId || !eventChats.has(chatId)) return false;
+    if (!startReady) return false;
+    if (message?.sender?.sender_type === 'app') return false;
+
+    const seen = () => {
+      markChatSeen(chatId, message);
+      saveState(state);
+    };
+
+    if (await requirementConsumed(message)) {
+      seen();
+      return true;
+    }
+    if (await m1Consumed(message)) {
+      seen();
+      return true;
+    }
+    if (isServiceMessage(message)) return false;
+    if (planningCommand(message)) {
+      seen();
+      return true;
+    }
+
+    const messages = Array.isArray(batch) && batch.length > 0
+      ? batch
+      : [...(Array.isArray(message.context) ? message.context : []), message];
+    const current = eventJobOf(chatId);
+    if (current?.status === 'awaiting') {
+      let attached = 0;
+      if (current.card) {
+        attached = attachImages(current, message);
+        if (attached > 0) {
+          current.cardNeedsUpdate = true;
+          saveState(state);
+        }
+      }
+      if (!current.card) {
+        const kind = classifyConfirmation(extractPlainText(message).trim());
+        if (kind === 'cancel') {
+          const coordinator = coordinatorFor(chatId);
+          if (coordinator) await coordinator.finish(current, 'cancelled');
+          await notice(current.triggerMessageId, CANCELLED_NOTICE);
+          seen();
+          return true;
+        }
+      }
+      const intent = intentOf(message);
+      if (!attached && intent.kind === 'fault') await notice(message.message_id, BUSY_NOTICE);
+      seen();
+      return true;
+    }
+    if (current?.status === 'running') {
+      await notice(message.message_id, WORK_BUSY_NOTICE);
+      seen();
+      return true;
+    }
+
+    const intent = intentOf(message);
+    if (intent.kind === 'none' || intent.kind === 'm1_document') {
+      seen();
+      return false;
+    }
+    if (intent.kind === 'ask') {
+      await askIntent(message, messages, chatId);
+      seen();
+      return true;
+    }
+
+    const index = messages.indexOf(message);
+    const contextMessages = index >= 0
+      ? messages.slice(Math.max(0, index - config.contextMessages), index)
+      : (Array.isArray(message.context) ? message.context : []);
+    const context = contextMessages.map(contextLine);
+    const images = uniqueRefs([...contextMessages, message].flatMap(imageRefsOf));
+    const question = extractPlainText(message).trim();
+    const started = await startBugJob({
+      chatId,
+      originMessageId: message.message_id,
+      question,
+      context,
+      images,
+    });
+    seen();
+    if (started) log?.info?.(`awaiting confirmation for ${message.message_id} in ${chatId}`);
+    return true;
+  }
+
+  async function recoverEvents() {
+    for (const [chatId, job] of Object.entries(state.jobs ?? {})) {
+      if (!job || chatId === config.chatId) continue;
+      const coordinator = coordinatorFor(chatId);
+      if (!coordinator) continue;
+      if (job.status === 'running') {
+        log?.warn?.(`recovering interrupted analysis in ${chatId}`);
+        await coordinator.finish(job, 'interrupted');
+        await notice(job.triggerMessageId, '上次分析中断，请重新发起');
+      } else if (job.status === 'awaiting' && clock() > job.expiresAt) {
+        await coordinator.finish(job, 'expired');
+        await notice(job.triggerMessageId, TIMEOUT_NOTICE);
+      }
+    }
+  }
+
+  async function maintainEvents() {
+    const now = clock();
+    for (const [chatId, job] of Object.entries(state.jobs ?? {})) {
+      if (!job || chatId === config.chatId) continue;
+      const coordinator = coordinatorFor(chatId);
+      if (!coordinator) continue;
+      if (job.status === 'awaiting' && now > job.expiresAt) {
+        await coordinator.finish(job, 'expired');
+        await notice(job.triggerMessageId, TIMEOUT_NOTICE);
+        continue;
+      }
+      await coordinator.processPending?.();
+    }
   }
 
   // Boundary of the running tick, and whether one skipped tick has already
@@ -307,8 +500,7 @@ export function createEngine({
     }
   }
 
-  async function runJob(msg, repo) {
-    const job = state.job;
+  async function runJob(msg, repo, job = state.job, cardApi = cards) {
     const triggerMessageId = job.triggerMessageId;
     const imagesDir = imageDirFor(config.paths.imagesDir, triggerMessageId);
     job.status = 'running';
@@ -321,7 +513,7 @@ export function createEngine({
       // for the reply at the end.
       let runningCardError = null;
       const runningCard = job.card
-        ? cards.update(job).catch((err) => { runningCardError = err; })
+        ? cardApi.update(job).catch((err) => { runningCardError = err; })
         : null;
       const confirmer = await confirmerFor(msg);
       if (runningCard) await runningCard;
@@ -378,8 +570,8 @@ export function createEngine({
       // the answer and the TAPD button travel in one fresh completion card; the
       // old confirmation card is closed in place. Reply first either way, and
       // never let a failed archive turn a delivered answer into an error reply.
-      if (job.card && typeof cards?.finishWithResult === 'function') {
-        await cards.finishWithResult(job, {
+      if (job.card && typeof cardApi?.finishWithResult === 'function') {
+        await cardApi.finishWithResult(job, {
           resultText: body,
           analysis: text,
           provenance: analysisProvenance,
@@ -387,7 +579,7 @@ export function createEngine({
         });
       } else {
         await lark.reply(triggerMessageId, body);
-        await cards?.finish(job, 'completed');
+        await cardApi?.finish(job, 'completed');
       }
       if (truncated) {
         try {
@@ -401,7 +593,7 @@ export function createEngine({
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       log?.error?.(`analysis failed for ${triggerMessageId}: ${message}`);
-      await cards?.finish(job, 'failed');
+      await cardApi?.finish(job, 'failed');
       // A failed query leaves no trace in the group: withdraw the failed card
       // and the error notice right after they are written.
       if (job.card && typeof job.promptMessageId === 'string' && job.promptMessageId !== ''
@@ -426,8 +618,13 @@ export function createEngine({
       // Only this job may clear the slot in the state file: a finished analysis
       // must never wipe a job that was created after it (the background run no
       // longer holds the poll loop, so that interleaving is now reachable).
-      if (state.job === job) {
-        state.job = null;
+      if (job.chatId === undefined || job.chatId === config.chatId) {
+        if (state.job === job) {
+          state.job = null;
+          saveState(state);
+        }
+      } else if (state.jobs?.[job.chatId] === job) {
+        delete state.jobs[job.chatId];
         saveState(state);
       }
     }
@@ -679,6 +876,9 @@ export function createEngine({
       await requirements?.whenIdle?.();
       await m1?.whenIdle?.();
       await cards?.whenIdle?.();
+      for (const coordinator of eventCoordinators.values()) {
+        await coordinator.whenIdle?.();
+      }
       if (runTasks.size === 0 && !workSlot.isBusy()) return;
       await workSlot.whenIdle();
     }
@@ -720,7 +920,15 @@ export function createEngine({
         }
         return false;
       }
-      return cards?.enqueue(event) ?? false;
+      if (event?.chat_id === config.chatId) return cards?.enqueue(event) ?? false;
+      if (typeof event?.chat_id === 'string' && event.chat_id !== '') {
+        const coordinator = coordinatorFor(event.chat_id);
+        if (coordinator) return coordinator.enqueue(event) === true;
+      }
+      return false;
     },
+    handleEventMessage,
+    recoverEvents,
+    maintainEvents,
   };
 }

@@ -1654,3 +1654,19 @@ test('the same analysis id is reused instead of failing the run', async (t) => {
   assert.equal(duplicate.duplicateOf, existing.runId);
   assert.match(ops(h.larkCalls, 'reply').at(-1).text, /已分析过/);
 });
+
+test('M1 uses the message chat for its run and its cards', async (t) => {
+  const h = makeHarness(t, { m1Overrides: { model: { allow: true } } });
+  const command = textMessage('om_1', 'M1分析');
+  command.chat_id = 'oc_evt';
+  await h.requests.handleMessage(command);
+  const file = fileMessage('om_2', '需求.docx');
+  file.chat_id = 'oc_evt';
+  await h.requests.handleMessage(file);
+  await h.requests.whenIdle();
+
+  const [run] = h.store.list();
+  assert.equal(run.chatId, 'oc_evt');
+  const cardCall = h.larkCalls.find((call) => call.op === 'sendCard');
+  assert.equal(cardCall.chatId, 'oc_evt');
+});

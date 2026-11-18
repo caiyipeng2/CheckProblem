@@ -30,6 +30,8 @@ import { createRequirementSubmitter } from '../src/requirement-submit.js';
 import { requirementTargets } from '../src/requirement-config.js';
 import { createRequirementRequests } from '../src/requirement-requests.js';
 import { createM1Runtime } from '../src/m1-wiring.js';
+import { startMessageEvents } from '../src/message-events.js';
+import { createEventDeduper, normalizeEvent } from '../src/event-intake.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -232,6 +234,11 @@ const ALARM_AFTER_FAILURES = 5;
 // like after a SIGKILL: a bug job reopens as interrupted and a TAPD item parked
 // as `sending` goes through the read-only reconcile.
 const SHUTDOWN_WAIT_MS = 30_000;
+const pendingEvents = new Set();
+
+async function settleEvents() {
+  await Promise.allSettled([...pendingEvents]);
+}
 
 // Returns 'idle', 'deadline' or 'failed' and never rejects, so the lock can
 // always be released afterwards.
@@ -240,7 +247,7 @@ async function settleWithin(ms) {
   const deadline = new Promise((resolve) => { timer = setTimeout(resolve, ms); });
   try {
     return await Promise.race([
-      engine.whenIdle().then(() => 'idle', () => 'failed'),
+      settleEvents().then(() => engine.whenIdle()).then(() => 'idle', () => 'failed'),
       deadline.then(() => 'deadline'),
     ]);
   } finally {
@@ -252,6 +259,7 @@ async function settleWithin(ms) {
 // the single tick is awaited before the process reports its exit.
 async function settleOnce() {
   try {
+    await settleEvents();
     await engine.whenIdle();
     return 'idle';
   } catch {
@@ -266,7 +274,15 @@ async function main() {
   let eventWake = false;
   let wake;
   let listener;
-  const stop = () => { stopping = true; wake?.(); listener?.stop(); };
+  let messageListener = null;
+  let maintenanceTimer = null;
+  const stop = () => {
+    stopping = true;
+    wake?.();
+    listener?.stop();
+    messageListener?.stop();
+    if (maintenanceTimer !== null) clearInterval(maintenanceTimer);
+  };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
 
@@ -301,11 +317,51 @@ async function main() {
       await listener.ready;
     }
 
+    const eventChats = new Set(
+      (Array.isArray(config.intake?.eventChats) ? config.intake.eventChats : [])
+        .filter((id) => typeof id === 'string' && id !== ''),
+    );
+    const eventDedupe = createEventDeduper();
+    let eventsStarted = false;
+    const startEventIntake = async () => {
+      if (eventsStarted || once || config.dryRun || eventChats.size === 0) return;
+      eventsStarted = true;
+      const runEvent = (event) => {
+        if (stopping) return;
+        if (event?.chat_type === 'p2p') return;
+        if (event?.sender_type === 'bot') return;
+        if (typeof event?.update_time === 'string' && event.update_time !== '') return;
+        if (typeof event?.chat_id !== 'string' || !eventChats.has(event.chat_id)) return;
+        if (!eventDedupe.claim(event.message_id)) return;
+        const task = (async () => {
+          const message = await normalizeEvent(event, { lark, contextMessages: config.contextMessages });
+          if (message === null) return;
+          const batch = [...(Array.isArray(message.context) ? message.context : []), message];
+          await engine.handleEventMessage(message, { batch });
+        })().catch((err) => log.error(`message event failed: ${err?.message ?? err}`));
+        pendingEvents.add(task);
+        task.finally(() => pendingEvents.delete(task));
+      };
+      messageListener = startMessageEvents({ log, onEvent: runEvent });
+      messageListener.done.catch((err) => {
+        log.error(`message listener failed: ${err.message}`);
+        process.exitCode = 1;
+        stop();
+      });
+      await messageListener.ready;
+      log.info(`message events enabled for ${[...eventChats].join(', ')}`);
+      maintenanceTimer = setInterval(() => {
+        engine.maintainEvents().catch((err) => log.error(`event maintenance failed: ${err?.message ?? err}`));
+      }, 15_000);
+      maintenanceTimer.unref?.();
+    };
+
     while (!stopping) {
       eventWake = false;
       try {
         await engine.tick();
         failures = 0;
+        if (!eventsStarted) await startEventIntake();
       } catch (err) {
         if (err instanceof LarkError && err.missingScopes?.length > 0) {
           log.error(`missing scopes: ${err.missingScopes.join(', ')} — check application permissions and the calling identity`);
@@ -330,7 +386,10 @@ async function main() {
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
     listener?.stop();
+    messageListener?.stop();
+    if (maintenanceTimer !== null) clearInterval(maintenanceTimer);
     if (listener) await listener.done.catch(() => {});
+    if (messageListener) await messageListener.done.catch(() => {});
     // New events are already refused: the listener is stopping and `stopping`
     // gates every callback. Let operations that did start finish and persist
     // their outcome; an unfinished one is recovered on the next start.

@@ -124,5 +124,8 @@
       "bug",
       "故障"
     ]
+  },
+  "intake": {
+    "eventChats": []
   }
 }

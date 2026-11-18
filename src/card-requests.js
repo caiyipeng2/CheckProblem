@@ -13,8 +13,9 @@ const TAPD_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image
 
 export function createCardRequests({
   config, state, lark, listBranches, clock, saveState, log, runJob, tapd = null,
-  slot = null, canStart = () => true,
+  slot = null, canStart = () => true, chatId = null,
 }) {
+  const boundChatId = chatId ?? config.chatId;
   // The one slot shared with 需求拆分: a card start reserves it before the job
   // leaves `awaiting`, so two heavy operations can never overlap.
   const workSlot = slot ?? createWorkSlot({ log });
@@ -175,9 +176,9 @@ export function createCardRequests({
     }
   }
 
-  async function create({ triggerMessageId, question, context, images = [] }) {
+  async function create({ chatId = boundChatId, triggerMessageId, question, context, images = [] }) {
     const job = {
-      card: true, requestId: randomUUID(), revision: 0, status: 'awaiting',
+      card: true, chatId, requestId: randomUUID(), revision: 0, status: 'awaiting',
       triggerMessageId, question, context, images, confirmer: null, timeoutSec: config.confirmTimeoutSec,
       projectId: matchProject(config.projects, question) ?? config.defaultProjectId ?? config.projects[0].id,
       branch: '', branches: [], note: '',
@@ -194,7 +195,7 @@ export function createCardRequests({
   // belongs to: same chat, a plausible operator, and a parseable action value.
   function readEvent(event) {
     if (event?.type !== 'card.action.trigger') return null;
-    if (event.chat_id !== config.chatId) return null;
+    if (event.chat_id !== boundChatId) return null;
     if (typeof event.operator_id !== 'string' || !/^ou_[A-Za-z0-9_-]+$/.test(event.operator_id)) return null;
     if (typeof event.event_id !== 'string' || !event.event_id || event.event_id.length > 200) return null;
     if (typeof event.action_value !== 'string' || event.action_value.length > 1000) return null;
@@ -210,7 +211,7 @@ export function createCardRequests({
 
   function enqueue(event) {
     const read = readEvent(event);
-    if (!read) return false;
+      if (!read) return false;
     const { action, event: cardEvent } = read;
     if (queue.length >= 100) throw new Error('卡片事件队列已满，停止接收以避免丢失操作');
 
@@ -218,6 +219,7 @@ export function createCardRequests({
       if (!tapd || cardEvent.action_tag !== 'button') return false;
       const report = (state.reports ?? []).find((item) => item.requestId === action.requestId);
       if (!report || report.status !== 'completed') return false;
+      if (cardEvent.chat_id !== (report.chatId ?? boundChatId)) return false;
       if (cardEvent.message_id !== report.promptMessageId) return false;
       // The revision is the idempotency key: the card we are looking at is the
       // one that rendered this number, and a press consumes it.
@@ -233,6 +235,7 @@ export function createCardRequests({
 
     const job = state.job;
     if (!job?.card || job.status !== 'awaiting') return false;
+    if (cardEvent.chat_id !== (job.chatId ?? boundChatId)) return false;
     if (cardEvent.message_id !== job.promptMessageId) return false;
     const expectedTag = ['project', 'branch'].includes(action.action) ? 'select_static' : 'button';
     if (!['project', 'branch', 'start', 'cancel'].includes(action.action) || cardEvent.action_tag !== expectedTag) return false;
@@ -408,6 +411,8 @@ export function createCardRequests({
         const reservation = workSlot.tryStart(`bug:${job.requestId}`, () => runJob(
           { sender: { id: event.operatorId } },
           { ...project, branch: job.branch },
+          job,
+          { update, finish, finishWithResult },
         ));
         if (!reservation?.accepted) {
           await busyNotice(job);

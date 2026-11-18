@@ -168,8 +168,11 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
   }
 
   async function beginRun({ message, file, actor, kind }) {
+    const chatId = typeof message?.chat_id === 'string' && message.chat_id !== ''
+      ? message.chat_id
+      : config.chatId;
     const run = store.create({
-      chatId: config.chatId,
+      chatId,
       messageId: message.message_id,
       initiator: actor,
       projectId: typeof config.defaultProjectId === 'string' ? config.defaultProjectId : null,
@@ -179,7 +182,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     const card = kind === 'analyze'
       ? buildAnalysisCard({ status, file: shown, runId: run.runId })
       : buildExtractCard({ status, file: shown, runId: run.runId });
-    const cardMessageId = await showCard(config.chatId, card);
+    const cardMessageId = await showCard(chatId, card);
     const updated = store.update(run.runId, (record) => {
       record.status = status;
       record.kind = kind;

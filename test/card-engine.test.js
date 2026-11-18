@@ -41,6 +41,7 @@ function harness(overrides = {}) {
     fault: { keywords: ['报错', '报错日志', '崩溃', '闪退', '卡死', '卡住', '黑屏', '白屏', '进不去', '打不开', '没反应', '未到账', '没到账', '丢失', '异常', 'bug', '故障', '复现', '掉线', '支付失败', '充值失败'] },
     confirmTimeoutSec: 600, contextMessages: 2, maxReplyChars: 4000,
     projects, defaultProjectId: 'weapon',
+    ...(overrides.intake ? { intake: overrides.intake } : {}),
     paths: { jobsDir: 'unused', imagesDir: join(tmpdir(), 'checkproblem-images-unused') },
     ...(overrides.tapdConfig ? { tapd: overrides.tapdConfig } : {}),
   };
@@ -1358,4 +1359,62 @@ test('a failed card query withdraws both the card and the failure notice', async
   assert.equal(h.state.reports.length, 0);
   assert.match(h.replies.at(-1).text, /^分析失败：boom$/);
   assert.deepEqual(h.recalls.sort(), ['om_card', 'om_text'].sort());
+});
+
+test('an event message in another chat opens an independent card there', async () => {
+  const h = harness({ intake: { eventChats: ['oc_evt'] } });
+  h.setBatch([]);
+  await h.engine.tick();
+  const eventMessage = { ...message('om_evt', '蔡龙 奖励没到账 报错', 20, 'ou_member'), chat_id: 'oc_evt' };
+
+  assert.equal(await h.engine.handleEventMessage(eventMessage, { batch: [eventMessage] }), true);
+
+  const job = h.state.jobs.oc_evt;
+  assert.equal(job.status, 'awaiting');
+  assert.equal(job.chatId, 'oc_evt');
+  assert.equal(job.triggerMessageId, 'om_evt');
+  assert.equal(h.cards.at(-1).id, 'om_evt');
+  assert.equal(h.state.job, null);
+});
+
+test('an event card press from another chat is refused', async () => {
+  const h = harness({ intake: { eventChats: ['oc_evt'] } });
+  h.setBatch([]);
+  await h.engine.tick();
+  const eventMessage = { ...message('om_evt', '蔡龙 奖励没到账 报错', 20, 'ou_member'), chat_id: 'oc_evt' };
+  await h.engine.handleEventMessage(eventMessage, { batch: [eventMessage] });
+  const job = h.state.jobs.oc_evt;
+
+  const press = {
+    type: 'card.action.trigger', event_id: 'evt-wrong-chat', chat_id: 'oc_other',
+    message_id: job.promptMessageId, operator_id: 'ou_member', action_tag: 'button',
+    action_value: JSON.stringify({ action: 'start', requestId: job.requestId, revision: job.revision }),
+  };
+  assert.equal(h.engine.enqueueCardAction(press), false);
+  assert.equal(h.state.jobs.oc_evt.status, 'awaiting');
+});
+
+test('an event card start runs the analysis and finishes in its own chat', async () => {
+  const h = harness({ intake: { eventChats: ['oc_evt'] } });
+  h.setBatch([]);
+  await h.engine.tick();
+  const eventMessage = { ...message('om_evt', '蔡龙 奖励没到账 报错', 20, 'ou_member'), chat_id: 'oc_evt' };
+  await h.engine.handleEventMessage(eventMessage, { batch: [eventMessage] });
+  const job = h.state.jobs.oc_evt;
+
+  const press = {
+    type: 'card.action.trigger', event_id: 'evt-start', chat_id: 'oc_evt',
+    message_id: job.promptMessageId, operator_id: 'ou_member', action_tag: 'button',
+    action_value: JSON.stringify({ action: 'start', requestId: job.requestId, revision: job.revision }),
+  };
+  console.log('DEBUG press', JSON.stringify({ job: h.state.jobs.oc_evt, press }));
+  assert.equal(h.engine.enqueueCardAction(press), true);
+  await h.engine.whenIdle();
+
+  assert.equal(h.state.jobs.oc_evt, undefined);
+  assert.equal(h.state.job, null);
+  const report = h.state.reports.at(-1);
+  assert.equal(report.chatId, 'oc_evt');
+  assert.equal(report.status, 'completed');
+  assert.match(JSON.stringify(h.cards.at(-1).card), /分析结果/);
 });

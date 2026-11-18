@@ -70,6 +70,7 @@ test('a disabled block normalizes to defaults without requiring identities', () 
   assert.deepEqual(m1.reviewers, []);
   assert.equal(m1.model.allow, false);
   assert.equal(m1.python.executable, 'python');
+  assert.equal(m1.python.apiKeyFile, '');
   assert.equal(m1.python.timeoutMs, 300_000);
   assert.equal(m1.python.extractTimeoutMs, 120_000);
   assert.equal(m1.tapd, undefined);
@@ -111,6 +112,18 @@ test('an enabled block requires an absolute existing packageRoot', () => {
   const missing = base();
   missing.python.packageRoot = 'E:/Nowhere';
   assertFieldError(() => normalizeM1(missing, options()), 'packageRoot');
+});
+
+test('python.apiKeyFile is normalized to an absolute path', () => {
+  const raw = base();
+  raw.python.apiKeyFile = 'C:/secret/deepseek.key';
+  assert.equal(normalizeM1(raw, options()).python.apiKeyFile, 'C:/secret/deepseek.key');
+});
+
+test('a relative python.apiKeyFile is rejected', () => {
+  const raw = base();
+  raw.python.apiKeyFile = 'secrets/deepseek.key';
+  assertFieldError(() => normalizeM1(raw, options()), 'apiKeyFile');
 });
 
 test('a valid block normalizes seconds to milliseconds and resolves paths', () => {

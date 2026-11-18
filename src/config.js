@@ -48,6 +48,7 @@ const DEFAULTS = {
   // Tried in order; a slow engine only costs its own budget before the next one
   // starts. Every attempt still runs codex-shaped and read-only.
   analyze: {
+    strategy: 'fallback',
     attempts: [
       { label: 'codex-fast', command: 'codex', model: 'gpt-5.6-luna', reasoningEffort: 'low', timeoutSec: 240 },
       { label: 'codex-deep', command: 'codex', timeoutSec: 600 },
@@ -160,6 +161,9 @@ export function loadConfig(filePath) {
   // An absent tapd block leaves config.tapd undefined, and every card and ticket
   // feature stays off.
   const tapd = normalizeTapd(raw.tapd, projects);
+  if (raw.analyze?.strategy !== undefined && !['fallback', 'adaptive'].includes(raw.analyze.strategy)) {
+    throw new Error('config: analyze.strategy must be "fallback" or "adaptive"');
+  }
   const analyze = {
     ...DEFAULTS.analyze,
     ...(raw.analyze ?? {}),

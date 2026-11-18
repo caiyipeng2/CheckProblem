@@ -196,6 +196,26 @@ test('legacy analysis prompt uses synchronized provenance rather than a configur
   assert.match(h.replies.at(-1).text, /feature\/启动@abc9876\+2/);
 });
 
+test('adaptive engine history is passed in and persisted after the analysis', async () => {
+  let seen;
+  const h = harness({
+    runAnalysis: async (prompt, repo, options) => {
+      seen = options;
+      return { text: ANALYSIS, history: { champion: 'deepseek', lastMs: { deepseek: 8_000 } } };
+    },
+  });
+  h.state.engineStats = { champion: 'codex-fast', lastMs: { 'codex-fast': 20_000 } };
+  h.state.job = awaitingJob();
+  h.setBatch([msg('om_2', NOW + 100, '确认')]);
+
+  await h.engine.tick();
+  await h.engine.whenIdle();
+
+  assert.deepEqual(seen.history, { champion: 'codex-fast', lastMs: { 'codex-fast': 20_000 } });
+  assert.deepEqual(h.state.engineStats, { champion: 'deepseek', lastMs: { deepseek: 8_000 } });
+  assert.ok(h.saves.some((saved) => saved.engineStats?.champion === 'deepseek'));
+});
+
 test('a trigger spawns the confirmation prompt and an awaiting job', async () => {
   const h = harness();
   h.setBatch([msg('om_1', 100, '  蔡龙 奖励没到账  ')]);

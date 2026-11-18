@@ -94,6 +94,22 @@ test('a command that outlives timeoutMs resolves as 124 with the timeout notice'
   assert.ok(elapsed < 2000, `resolved after ${elapsed}ms`);
 });
 
+test('an abort signal kills the command and resolves as 124', async () => {
+  const controller = new AbortController();
+  const started = Date.now();
+  const pending = run(NODE, ['-e', 'setTimeout(() => {}, 60000)'], {
+    timeoutMs: 30000,
+    signal: controller.signal,
+  });
+  controller.abort();
+  const res = await pending;
+
+  assert.equal(res.code, 124);
+  assert.match(res.stderr, /已取消/);
+  // Aborting must not wait for the process to die or for the timeout.
+  assert.ok(Date.now() - started < 2000, `resolved after ${Date.now() - started}ms`);
+});
+
 test('a nonexistent command resolves as 127 rather than throwing', async () => {
   const res = await run('checkproblem-no-such-command-xyz', []);
 

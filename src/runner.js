@@ -104,7 +104,7 @@ function isMissingCommand(cmd, code, stdout, stderr) {
 
 const messageOf = (err) => (err instanceof Error ? err.message : String(err));
 
-export function run(cmd, args, { stdin, timeoutMs, cwd, env } = {}) {
+export function run(cmd, args, { stdin, timeoutMs, cwd, env, signal } = {}) {
   // Quote before spawning: an unquotable argument is a programming error and
   // must surface as such rather than reach the shell.
   const useShell = cmd !== 'git';
@@ -115,6 +115,12 @@ export function run(cmd, args, { stdin, timeoutMs, cwd, env } = {}) {
   const budgetMs = Number.isFinite(timeoutMs) && timeoutMs >= 0 ? timeoutMs : DEFAULT_TIMEOUT_MS;
 
   return new Promise((resolve) => {
+    // A race that is already lost must not launch a process at all.
+    if (signal?.aborted) {
+      resolve({ code: TIMEOUT_EXIT, stdout: '', stderr: '已取消' });
+      return;
+    }
+
     let child;
     try {
       child = spawn(quoted[0], quoted.slice(1), {
@@ -136,6 +142,7 @@ export function run(cmd, args, { stdin, timeoutMs, cwd, env } = {}) {
     let truncated = false;
     let settled = false;
     let timer = null;
+    let removeAbort = null;
 
     const textOf = (state) => Buffer.concat(state.chunks).toString('utf8');
 
@@ -143,6 +150,10 @@ export function run(cmd, args, { stdin, timeoutMs, cwd, env } = {}) {
       if (settled) return;
       settled = true;
       if (timer !== null) clearTimeout(timer);
+      if (removeAbort !== null) {
+        removeAbort();
+        removeAbort = null;
+      }
       const result = {
         code,
         stdout: overrides.stdout ?? textOf(out),
@@ -214,6 +225,20 @@ export function run(cmd, args, { stdin, timeoutMs, cwd, env } = {}) {
       }
       finish(exitCode, { stdout, stderr });
     });
+
+    // A lost race aborts this process exactly like a timeout: kill the tree,
+    // resolve immediately, and let the caller discard the result.
+    if (signal) {
+      const onAbort = () => {
+        if (settled) return;
+        killTree();
+        finish(TIMEOUT_EXIT, {
+          stderr: textOf(err) + '\n已取消（另一个引擎已返回）',
+        });
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      removeAbort = () => signal.removeEventListener('abort', onAbort);
+    }
 
     timer = setTimeout(() => {
       if (settled) return;

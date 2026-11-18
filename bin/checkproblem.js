@@ -210,11 +210,14 @@ const engine = createEngine({
       attempts: config.analyze.attempts,
       run,
       log,
+      strategy: config.analyze.strategy,
+      history: options?.history,
       images: options?.images,
-      chat: ({ prompt, attempt, images }) =>
+      chat: ({ prompt, attempt, images, signal }) =>
         askChat({
           prompt,
           images,
+          signal,
           baseUrl: attempt.baseUrl,
           model: attempt.model,
           apiKey: resolveApiKey({ apiKeyEnv: attempt.apiKeyEnv, apiKeyFile: attempt.apiKeyFile }),

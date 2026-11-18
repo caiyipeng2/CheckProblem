@@ -554,9 +554,11 @@ export function createEngine({
         provenance: analysisProvenance,
         imageCount: images.length,
       });
-      const { text } = await runAnalysis(prompt, repo, { images });
+      const analysisResult = await runAnalysis(prompt, repo, { images, history: state.engineStats });
       // The finished report is rendered from this text, so it has to be the
       // model's own answer, not the reply clipped to `maxReplyChars`.
+      const { text } = analysisResult;
+      if (analysisResult.history) state.engineStats = analysisResult.history;
       job.analysis = text;
       saveState(state);
       const { text: body, truncated, full } = clipForReply({

@@ -151,9 +151,12 @@ function normaliseAttempts({ attempts, command = 'codex', timeoutSec = 600 }) {
   }));
 }
 
-// Tries each configured engine in order and returns the first usable answer. A
-// slow or failing engine costs only its own budget, and the reply always says
-// which engine produced the text.
+// Tries the configured engines. In `fallback` mode each is tried in order, so a
+// slow or failing engine costs only its own budget. In `adaptive` mode the last
+// winner is preferred; when the two fast engines are close in latency they run
+// together and the more complete answer wins. Any remaining engine is the last
+// resort when both fast engines fail. The reply always says which engine
+// produced the text.
 // A small model sometimes answers with a tool call it was never given tools for
 // (observed: `<…invoke name="bash">`). That text must never reach the group.
 const TOOL_CALL = /<\s*[|｜]\s*DSML|<\|?tool|\btool_call\b|<\/?\s*(invoke|function_call)\b/i;
@@ -165,41 +168,114 @@ export function looksLikeToolCall(text) {
 const RETRY_SUFFIX =
   '\n\n【再次强调】你没有可调用的工具。只输出上面要求的五段中文纯文本，不要输出任何工具调用、命令、JSON、XML 或代码块。';
 
-export async function runAnalysis({ prompt, repoDir, run, chat, attempts, command, timeoutSec, images = [], log = null }) {
+// Latency history is only used to decide whether the two fast engines are close
+// enough to be worth racing. Unknown numbers count as "close" so the first
+// answer after a restart still establishes a comparison and a champion.
+const CLOSE_ABSOLUTE_MS = 10_000;
+const CLOSE_RATIO = 0.25;
+// After one engine answers, the other gets this long to finish so the answers
+// can be compared; a hung engine must not hold the operator for its full timeout.
+const COMPARE_GRACE_MS = 15_000;
+
+function normaliseHistory(history) {
+  const champion = typeof history?.champion === 'string' ? history.champion : '';
+  const lastMs = {};
+  const raw = history?.lastMs;
+  if (raw !== null && typeof raw === 'object') {
+    for (const [label, value] of Object.entries(raw)) {
+      if (Number.isFinite(value) && value >= 0) lastMs[label] = value;
+    }
+  }
+  return { champion, lastMs };
+}
+
+function timingsAreClose(a, b) {
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return true;
+  const max = Math.max(a, b);
+  return Math.abs(a - b) <= Math.max(CLOSE_ABSOLUTE_MS, max * CLOSE_RATIO);
+}
+
+function sectionText(text, header) {
+  const start = text.indexOf(header);
+  if (start < 0) return '';
+  const rest = text.slice(start + header.length);
+  const next = rest.indexOf('【');
+  return (next < 0 ? rest : rest.slice(0, next)).trim();
+}
+
+// Deterministic completeness score used when both engines answer. It rewards
+// the five required sections, a category-shaped conclusion, concrete
+// `path:line` locations and workable steps; it cannot judge factual accuracy.
+export function scoreAnswer(raw) {
+  const text = cleanOutput(raw);
+  if (text === '') return 0;
+  const headers = ['【结论】', '【复现】', '【定位】', '【依据】', '【建议】'];
+  let score = 0;
+  for (const header of headers) {
+    if (text.includes(header)) score += 2;
+  }
+
+  const conclusion = sectionText(text, '【结论】');
+  if (/^(代码缺陷|配置缺失|数据问题|外部依赖)\s*[:：]/.test(conclusion)) score += 3;
+  if (/无法判定|需要进一步排查/.test(conclusion)) score -= 3;
+
+  const location = sectionText(text, '【定位】');
+  const located = (location.match(/[A-Za-z0-9_@./\\-]+:\d+/g) ?? []).length;
+  if (located >= 1) score += 3;
+  if (located >= 2) score += 1;
+  if (located === 0 && /(^|\n)\s*无\s*($|\n)/.test(location)) score -= 1;
+
+  const repro = sectionText(text, '【复现】');
+  const steps = repro
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*(?:[-*]|\d+[.、)])\s*/, '').trim())
+    .filter((line) => line !== '' && line !== '无' && line !== '（无）');
+  if (steps.length >= 1) score += 1;
+  if (steps.length >= 2) score += 1;
+
+  const basis = sectionText(text, '【依据】');
+  if (basis !== '' && basis !== '无' && basis !== '（无）') score += 1;
+  const advice = sectionText(text, '【建议】');
+  if (advice !== '' && advice !== '无' && advice !== '（无）') score += 1;
+
+  if (text.length >= 100) score += 1;
+  if (text.length > 3000) score -= 1;
+  return score;
+}
+
+export async function runAnalysis({
+  prompt, repoDir, run, chat, attempts, command, timeoutSec, images = [], log = null,
+  strategy = 'fallback', history = null, compareGraceMs = COMPARE_GRACE_MS,
+}) {
   const failures = [];
   const screenshots = (Array.isArray(images) ? images : []).filter(
     (image) => typeof image?.path === 'string' && image.path !== '',
   );
+  const list = normaliseAttempts({ attempts, command, timeoutSec });
 
-  for (const attempt of normaliseAttempts({ attempts, command, timeoutSec })) {
+  const attemptOnce = async (attempt, signal) => {
     const started = Date.now();
 
     // A chat engine is a single request over the digest already in the prompt,
     // so it needs no process and no repository access.
     if (attempt.kind === 'chat') {
-      if (typeof chat !== 'function') {
-        failures.push(`${attempt.label}: 未配置 chat 调用`);
-        continue;
-      }
+      if (typeof chat !== 'function') return { ok: false, failure: `${attempt.label}: 未配置 chat 调用` };
+      const request = { prompt, attempt, images: screenshots };
+      if (signal !== undefined) request.signal = signal;
       try {
-        let { text } = await chat({ prompt, attempt, images: screenshots });
+        let { text } = await chat(request);
         if (looksLikeToolCall(text)) {
           log?.warn?.(`${attempt.label} answered with a tool call; asking once more`);
-          ({ text } = await chat({ prompt: `${prompt}${RETRY_SUFFIX}`, attempt, images: screenshots }));
+          ({ text } = await chat({ ...request, prompt: `${prompt}${RETRY_SUFFIX}` }));
         }
         const cleaned = cleanOutput(text);
         if (looksLikeToolCall(cleaned)) {
-          failures.push(`${attempt.label}: 返回了工具调用而不是答案`);
-          continue;
+          return { ok: false, failure: `${attempt.label}: 返回了工具调用而不是答案` };
         }
-        if (!cleaned) {
-          failures.push(`${attempt.label}: 空输出`);
-          continue;
-        }
-        return { text: cleaned, engine: attempt.label, elapsedMs: Date.now() - started };
+        if (!cleaned) return { ok: false, failure: `${attempt.label}: 空输出` };
+        return { ok: true, result: { text: cleaned, engine: attempt.label, elapsedMs: Date.now() - started } };
       } catch (err) {
-        failures.push(`${attempt.label}: ${err instanceof Error ? err.message : String(err)}`);
-        continue;
+        return { ok: false, failure: `${attempt.label}: ${err instanceof Error ? err.message : String(err)}` };
       }
     }
 
@@ -208,16 +284,15 @@ export async function runAnalysis({ prompt, repoDir, run, chat, attempts, comman
       res = await run(attempt.command, codexArgs({ repoDir, ...attempt, images: screenshots }), {
         stdin: prompt,
         timeoutMs: attempt.timeoutSec * 1000,
+        ...(signal === undefined ? {} : { signal }),
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      failures.push(`${attempt.label}: 调用失败 ${message}`);
-      continue;
+      return { ok: false, failure: `${attempt.label}: 调用失败 ${message}` };
     }
 
     if (res.code === TIMEOUT_EXIT) {
-      failures.push(`${attempt.label}: 超时（${attempt.timeoutSec} 秒）`);
-      continue;
+      return { ok: false, failure: `${attempt.label}: 超时（${attempt.timeoutSec} 秒）` };
     }
 
     if (res.code !== 0) {
@@ -226,18 +301,153 @@ export async function runAnalysis({ prompt, repoDir, run, chat, attempts, comman
       const stderr = String(res.stderr ?? '').trim();
       const stdout = String(res.stdout ?? '').trim();
       const detail = (stderr || stdout).slice(-300) || '无输出（进程可能已被终止）';
-      failures.push(`${attempt.label}: exit ${res.code} ${detail}`);
-      continue;
+      return { ok: false, failure: `${attempt.label}: exit ${res.code} ${detail}` };
     }
 
     const text = cleanOutput(res.stdout);
-    if (!text) {
-      failures.push(`${attempt.label}: 空输出`);
-      continue;
+    if (!text) return { ok: false, failure: `${attempt.label}: 空输出` };
+    return { ok: true, result: { text, engine: attempt.label, elapsedMs: Date.now() - started } };
+  };
+
+  if (strategy === 'adaptive') {
+    const fast = list.slice(0, 2);
+    const slow = list.slice(2);
+    const previous = normaliseHistory(history);
+    const next = { champion: previous.champion, lastMs: { ...previous.lastMs } };
+    const remember = (result) => {
+      next.champion = result.engine;
+      next.lastMs[result.engine] = result.elapsedMs;
+      return result;
+    };
+    const fallBackToSlow = async () => {
+      for (const attempt of slow) {
+        const outcome = await attemptOnce(attempt);
+        if (outcome.ok) {
+          log?.info?.(`两个快引擎都没有结果，回退 ${attempt.label}`);
+          return { ...outcome.result, history: next };
+        }
+        failures.push(outcome.failure);
+      }
+      throw new Error(`所有分析引擎都失败：${failures.join('；')}`);
+    };
+
+    const champion = fast.find((attempt) => attempt.label === previous.champion) ?? null;
+    const rival = champion ? fast.find((attempt) => attempt !== champion) ?? null : null;
+    const timed = (label) => Number.isFinite(previous.lastMs[label]);
+    // The champion is tried alone unless both engines have a recent timing and
+    // those timings are close. A rival with no successful timing has not earned
+    // a race; it only runs if the champion fails.
+    if (
+      champion
+      && rival
+      && (!timed(champion.label) || !timed(rival.label)
+        || !timingsAreClose(previous.lastMs[champion.label], previous.lastMs[rival.label]))
+    ) {
+      const first = await attemptOnce(champion);
+      if (first.ok) return { ...remember(first.result), history: next };
+      failures.push(first.failure);
+      log?.warn?.(`优先引擎 ${champion.label} 失败，改用 ${rival.label}`);
+      const second = await attemptOnce(rival);
+      if (second.ok) return { ...remember(second.result), history: next };
+      failures.push(second.failure);
+      return fallBackToSlow();
     }
 
-    return { text, engine: attempt.label, elapsedMs: Date.now() - started };
+    // No champion yet (first call after a restart, or a changed attempt list):
+    // race for the first answer and use it to establish the champion. There is
+    // no basis for a quality comparison yet, and waiting for the other engine
+    // would only delay the first answer.
+    if (!champion || !rival) {
+      const controllers = fast.map(() => new AbortController());
+      let winner = null;
+      let finished = 0;
+      await new Promise((resolve) => {
+        fast.forEach((attempt, index) => {
+          attemptOnce(attempt, controllers[index].signal).then((outcome) => {
+            finished += 1;
+            if (outcome.ok && winner === null) {
+              winner = outcome.result;
+              for (const controller of controllers) controller.abort();
+              resolve();
+              return;
+            }
+            if (!outcome.ok) failures.push(outcome.failure);
+            if (finished === fast.length && winner === null) resolve();
+          });
+        });
+      });
+      if (winner === null) return fallBackToSlow();
+      return { ...remember(winner), history: next };
+    }
+
+    // Both timings are known and close: run them together and keep the more
+    // complete answer, so a slower but better answer can take over as champion.
+    const compareStarted = Date.now();
+    const controllers = fast.map(() => new AbortController());
+    const outcomes = new Array(fast.length).fill(null);
+    let settled = 0;
+    await new Promise((resolve) => {
+      let grace = null;
+      fast.forEach((attempt, index) => {
+        attemptOnce(attempt, controllers[index].signal).then((outcome) => {
+          outcomes[index] = outcome;
+          settled += 1;
+          if (outcome.ok && settled === 1) {
+            // One answer is in hand; give the other a short window so the
+            // comparison can still happen without paying its full timeout.
+            grace = setTimeout(() => {
+              if (settled >= fast.length) return;
+              // The other engine was still running at this point, so its
+              // latency is at least this much: enough to prefer the champion
+              // next time instead of racing a clearly slower engine forever.
+              const lowerBound = Date.now() - compareStarted;
+              for (let i = 0; i < fast.length; i += 1) {
+                if (outcomes[i] === null) next.lastMs[fast[i].label] = lowerBound;
+              }
+              for (const controller of controllers) controller.abort();
+              log?.warn?.(
+                `分析对比等待 ${Math.round(compareGraceMs / 1000)} 秒后仍未返回，采用先返回的 ${outcome.result.engine}`,
+              );
+              resolve();
+            }, compareGraceMs);
+          }
+          if (settled === fast.length) {
+            if (grace !== null) clearTimeout(grace);
+            resolve();
+          }
+        });
+      });
+    });
+
+    const successes = outcomes
+      .map((outcome, index) => (outcome?.ok ? { outcome, attempt: fast[index] } : null))
+      .filter(Boolean);
+    for (const outcome of outcomes) {
+      if (outcome && !outcome.ok) failures.push(outcome.failure);
+    }
+    if (successes.length === 1) {
+      return { ...remember(successes[0].outcome.result), history: next };
+    }
+    if (successes.length > 1) {
+      const ranked = successes
+        .map((item) => ({ ...item, score: scoreAnswer(item.outcome.result.text) }))
+        .sort((a, b) => b.score - a.score || a.outcome.result.elapsedMs - b.outcome.result.elapsedMs);
+      for (const item of ranked) next.lastMs[item.attempt.label] = item.outcome.result.elapsedMs;
+      next.champion = ranked[0].attempt.label;
+      log?.info?.(
+        `分析对比：${ranked
+          .map((item) => `${item.attempt.label} ${item.score}分/${item.outcome.result.elapsedMs}ms`)
+          .join('，')} → ${ranked[0].attempt.label}`,
+      );
+      return { ...ranked[0].outcome.result, history: next };
+    }
+    return fallBackToSlow();
   }
 
+  for (const attempt of list) {
+    const outcome = await attemptOnce(attempt);
+    if (outcome.ok) return outcome.result;
+    failures.push(outcome.failure);
+  }
   throw new Error(`所有分析引擎都失败：${failures.join('；')}`);
 }

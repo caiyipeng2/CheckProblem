@@ -77,6 +77,7 @@ function normalizePython(raw, { enabled, exists }) {
   const mediaProviderConfig = raw.mediaProviderConfig === undefined
     ? ''
     : absolutePath(raw.mediaProviderConfig, 'python.mediaProviderConfig');
+  const apiKeyFile = raw.apiKeyFile === undefined ? '' : absolutePath(raw.apiKeyFile, 'python.apiKeyFile');
   if (enabled) {
     if (packageRoot === '') fail('python.packageRoot', 'is required when m1 is enabled');
     if (!exists(packageRoot)) fail('python.packageRoot', 'does not exist');
@@ -87,6 +88,7 @@ function normalizePython(raw, { enabled, exists }) {
     packageRoot,
     providerConfig,
     mediaProviderConfig,
+    apiKeyFile,
     timeoutMs: secondsToMs(raw.timeoutSec, 'python.timeoutSec', 300_000),
     extractTimeoutMs: secondsToMs(raw.extractTimeoutSec, 'python.extractTimeoutSec', 120_000),
   };

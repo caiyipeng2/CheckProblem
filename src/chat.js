@@ -72,6 +72,7 @@ export async function askChat({
   fetchImpl = globalThis.fetch,
   retries = 4,
   retryDelayMs = 2_000,
+  signal,
 }) {
   if (!baseUrl) throw new Error('chat 引擎缺少 baseUrl');
   if (!model) throw new Error('chat 引擎缺少 model');
@@ -84,6 +85,13 @@ export async function askChat({
   const url = `${String(baseUrl).replace(/\/+$/, '')}/chat/completions`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  // A winning race cancels the losing request through the same controller, so
+  // the gateway connection is dropped instead of left running to completion.
+  const abortFromCaller = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', abortFromCaller, { once: true });
+  }
 
   const post = async () => {
     const res = await fetchImpl(url, {
@@ -136,5 +144,6 @@ export async function askChat({
     }
   } finally {
     clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', abortFromCaller);
   }
 }

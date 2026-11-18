@@ -86,6 +86,31 @@ test('askChat reports a timeout instead of hanging', async () => {
     /超时（0 秒）/,
   );
 });
+
+test('an external abort cancels the request immediately', async () => {
+  const controller = new AbortController();
+  const fetchImpl = (_url, init) =>
+    new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => {
+        const err = new Error('aborted');
+        err.name = 'AbortError';
+        reject(err);
+      });
+    });
+  const pending = askChat({
+    prompt: 'p',
+    baseUrl: 'https://x',
+    model: 'm',
+    apiKey: 'k',
+    timeoutMs: 60000,
+    fetchImpl,
+    signal: controller.signal,
+  });
+  controller.abort();
+
+  await assert.rejects(pending, /超时/);
+});
+
 test('askChat names a transport timeout instead of leaking the fetch wrapper', async () => {
   for (const [code, hint] of [
     ['UND_ERR_HEADERS_TIMEOUT', /等待响应超时/],

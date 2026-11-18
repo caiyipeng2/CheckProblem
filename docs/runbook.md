@@ -72,8 +72,8 @@ node bin/checkproblem.js --config D:\path\config.local.json
 | git clone / fetch | 1800 秒 | 网络操作，超时按失败处理 |
 | 本地预检索 | 60 秒 | 单遍 `git grep`，命中文件取前 8 个、摘要 ≤6000 字符；失败不影响分析 |
 | chat 引擎 | 120 秒 | `analyze.attempts[0]`（`deepseek-flash`，公司网关）；单轮请求，实测约 8 秒。取不到 key 时直接跳过 |
-| codex 快档 | 240 秒 | `analyze.attempts[1]`（`codex-fast`，low 推理）；实测在本仓库上给不出答案，仅作兜底 |
-| codex 深档 | 600 秒 | `analyze.attempts[2]`（`codex-deep`）；前两个都失败才启动 |
+| codex 快档 | 240 秒 | `analyze.attempts[1]`（`codex-fast`，low 推理）；与 chat 引擎竞争首选，实测在本仓库上不稳定，失败时不会拖累已胜出的引擎 |
+| codex 深档 | 600 秒 | `analyze.attempts[2]`（`codex-deep`）；两个快引擎都失败才启动 |
 | 消息页大小 | 50 条 | 固定值，不翻页 |
 | 回复长度 | 4000 字符 | `maxReplyChars`，包含落款 |
 
@@ -110,10 +110,11 @@ node bin/checkproblem.js --config D:\path\config.local.json
 | `repo.dir` | 无默认；当前为 `repo/Idle_Outpost` | 被分析的目录；相对路径按配置文件目录解析 |
 | `repo.url` | 无默认 | 仓库地址，`clone` 模式首次使用 |
 | `repo.branch` | `"master"` | `clone` 模式的同步分支；`copy` 模式取工作副本当前分支 |
-| `analyze.attempts` | 见下 | 按顺序尝试的分析引擎，每个有自己的预算 |
+| `analyze.strategy` | `"fallback"` | `fallback` = 按 `attempts` 顺序尝试；`adaptive` = 上次胜出的快引擎优先，两个快引擎耗时相近时同时跑并按完整度取优。当前生产配置用 `adaptive` |
+| `analyze.attempts` | 见下 | 分析引擎列表，每个有自己的预算；前两个参与 `adaptive` 优选，后面的只兜底 |
 | `tapd` | 关闭 | TAPD 缺陷单接入；删除整个块即关闭，详见「提 TAPD 缺陷单」 |
 
-`analyze.attempts` 的默认值：
+`analyze.strategy` 默认 `"fallback"`，当前生产配置为 `"adaptive"`。`analyze.attempts` 的默认值：
 
 ```json
 [
@@ -127,7 +128,15 @@ node bin/checkproblem.js --config D:\path\config.local.json
 
 **数据外发**：`kind: "chat"` 会把「问题 + 检索命中的代码片段」发到你配置的接口。配置的是公网服务时，等于把这段源码发出去——请确认可接受，或改指向公司内部网关。
 
-第一个引擎超时或失败后立刻尝试下一个，回复里不区分来源，但日志会记录实际使用的是哪个引擎。
+`adaptive` 的优选规则（生产配置）：
+
+- 上次胜出的引擎（`state/state.json` 的 `engineStats.champion`）优先单独调用；只有它超时或失败，才调用另一个快引擎，成功者接替为新的优先引擎。
+- 两个快引擎最近一次成功耗时相近（差值 ≤ max(10 秒, 较慢者的 25%)）时，同时启动两者；先返回者等另一个最多 15 秒，两边都返回后按五段完整度打分取更全面的一份，同分取更快者，胜者成为下次的优先引擎。
+- 仍有一个快引擎没有成功耗时时，不发起对比，直接优先上次胜者；失败不会被记成“很快”，避免每次重跑一个已经失败的引擎。
+- 两个快引擎都失败后，才按顺序启动后面的引擎（`codex-deep`）；兜底成功不会夺走快引擎的优先权。
+- 日志会记录实际使用的引擎；发生对比时还会有一行 `分析对比：<引擎> <分数>分/<耗时>ms … → <胜者>`。
+
+`fallback` 模式（代码默认）则始终按 `attempts` 顺序尝试，前一个失败才启动下一个；回复里不区分来源，日志会记录实际使用的引擎。
 
 `kind: "chat"` 对瞬时故障有界重试：HTTP 502/503/504 和网络错误最多尝试 5 次（退避 2/4/8/15 秒），超时与 4xx 不重试。网关偶发 `502 upstream_error` 属于上游模型短暂不可用，重试仍失败时错误原因会写进日志和卡片。
 | `dryRun` | `false` | 为 `true` 时等价于命令行加 `--dry-run` |

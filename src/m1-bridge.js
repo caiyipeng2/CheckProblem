@@ -9,6 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 
+import { resolveApiKey } from './chat.js';
 import { run } from './runner.js';
 
 const DECISIONS = new Set(['approved', 'changes_requested', 'rejected']);
@@ -35,7 +36,14 @@ function required(value, name) {
 
 export function createM1Bridge({ python, log, runImpl = run, readFile = readFileSync } = {}) {
   if (!python || typeof python !== 'object') throw new Error('m1-bridge: python config is required');
-  const env = { PYTHONPATH: pythonPath(python.packageRoot) };
+  // The Python provider reads the key from its environment. When the config
+  // names a key file, Node reads it here and hands it to the child only, so the
+  // service no longer needs the secret exported in its own startup environment.
+  const apiKey = resolveApiKey({ apiKeyEnv: '', apiKeyFile: python.apiKeyFile, readFile });
+  const env = {
+    PYTHONPATH: pythonPath(python.packageRoot),
+    ...(apiKey ? { M1_MODEL_API_KEY: apiKey } : {}),
+  };
 
   async function invoke(command, args, timeoutMs, okCodes = [0]) {
     const res = await runImpl(python.executable, ['-m', 'ai_test_agent', command, ...args], {

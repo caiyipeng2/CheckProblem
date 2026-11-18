@@ -51,6 +51,26 @@ test('extractDocument runs python -m from the package root with src on PYTHONPAT
   assert.equal(calls[0].options.timeoutMs, PYTHON.extractTimeoutMs);
 });
 
+test('a configured apiKeyFile is handed to python as M1_MODEL_API_KEY', async () => {
+  const calls = [];
+  const bridge = createM1Bridge({
+    python: { ...PYTHON, apiKeyFile: 'C:/secret/deepseek.key' },
+    runImpl: async (cmd, args, options) => {
+      calls.push({ cmd, args, options });
+      return { code: 0, stdout: '', stderr: '' };
+    },
+    readFile: (path) => {
+      if (path === 'C:/secret/deepseek.key') return 'key：sk-test\n';
+      throw new Error(`missing ${path}`);
+    },
+  });
+
+  await bridge.extractDocument({ input: 'doc.docx', outputDir: 'out' });
+
+  assert.equal(calls[0].options.env.M1_MODEL_API_KEY, 'sk-test');
+  assert.equal(calls[0].options.env.PYTHONPATH.split(delimiter)[0], join(PYTHON.packageRoot, 'src'));
+});
+
 test('analyzeDocument requires an explicit allow-model flag', async () => {
   const { bridge, calls } = harness();
 

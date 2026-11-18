@@ -53,6 +53,26 @@ test('loadConfig keeps a configured attempt list verbatim', (t) => {
   assert.deepEqual(loadConfig(file).analyze.attempts, attempts);
 });
 
+test('loadConfig defaults the analysis strategy to fallback and accepts adaptive', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'cfg-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'config.json');
+  writeFileSync(file, JSON.stringify({ chatId: 'oc_x', selfOpenId: 'ou_x' }));
+  assert.equal(loadConfig(file).analyze.strategy, 'fallback');
+
+  writeFileSync(file, JSON.stringify({ chatId: 'oc_x', selfOpenId: 'ou_x', analyze: { strategy: 'adaptive' } }));
+  assert.equal(loadConfig(file).analyze.strategy, 'adaptive');
+});
+
+test('loadConfig refuses an unknown analysis strategy', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'cfg-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'config.json');
+  writeFileSync(file, JSON.stringify({ chatId: 'oc_x', selfOpenId: 'ou_x', analyze: { strategy: 'fastest' } }));
+
+  assert.throws(() => loadConfig(file), /analyze\.strategy/);
+});
+
 function projectConfig(t, extra = {}) {
   const root = mkdtempSync(join(tmpdir(), 'cfg-projects-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

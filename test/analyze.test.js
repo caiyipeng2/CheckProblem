@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildPrompt, cleanOutput, runAnalysis } from '../src/analyze.js';
+import { buildPrompt, cleanOutput, runAnalysis, scoreAnswer } from '../src/analyze.js';
 
 // The delimiters buildPrompt must put around untrusted group text.
 const QUOTE_START = '〔群消息原文开始〕';
@@ -522,4 +522,306 @@ test('buildPrompt asks for a repro section the TAPD ticket can use', () => {
 test('buildPrompt still states exactly one output contract after adding 复现', () => {
   const p = buildPrompt({ question: 'q' });
   assert.equal(p.split('【输出格式】必须严格使用').length - 1, 1);
+});
+
+const COMPLETE_ANSWER = [
+  '【结论】代码缺陷：奖励表没有 reward_1001',
+  '【复现】打开背包',
+  '领取奖励',
+  '【定位】Assets/Config/Reward.cs:12',
+  '【依据】Reward.cs:12 缺少 reward_1001。',
+  '【建议】补齐奖励表配置。',
+].join('\n');
+const THIN_ANSWER = '【结论】最可能是代码缺陷：线索不足\n【依据】只看到表象';
+
+test('scoreAnswer rewards the complete five-section shape over a thin answer', () => {
+  assert.ok(scoreAnswer(COMPLETE_ANSWER) > scoreAnswer(THIN_ANSWER));
+  assert.equal(scoreAnswer(''), 0);
+
+  const evasive = '【结论】无法判定：需要进一步排查\n【复现】无\n【定位】无\n【依据】无\n【建议】无';
+  assert.ok(scoreAnswer(COMPLETE_ANSWER) > scoreAnswer(evasive));
+});
+
+test('adaptive prefers a clearly faster champion without starting the rival', async () => {
+  const calls = [];
+  const chat = async ({ attempt }) => {
+    calls.push(attempt.label);
+    return { text: COMPLETE_ANSWER };
+  };
+  const run = async () => {
+    calls.push('codex-fast');
+    return { code: 0, stdout: COMPLETE_ANSWER, stderr: '' };
+  };
+
+  const res = await runAnalysis({
+    prompt: 'p',
+    repoDir: 'C:/repo',
+    run,
+    chat,
+    strategy: 'adaptive',
+    history: { champion: 'deepseek', lastMs: { deepseek: 10_000, 'codex-fast': 90_000 } },
+    attempts: [
+      { label: 'deepseek', kind: 'chat', model: 'm', timeoutSec: 5 },
+      { label: 'codex-fast', command: 'codex', model: 'fast-model', timeoutSec: 5 },
+    ],
+  });
+
+  assert.deepEqual(calls, ['deepseek']);
+  assert.equal(res.engine, 'deepseek');
+  assert.equal(res.history.champion, 'deepseek');
+  assert.equal(res.history.lastMs['codex-fast'], 90_000);
+});
+
+test('adaptive falls back to the rival when the champion fails and updates the champion', async () => {
+  const calls = [];
+  const warnings = [];
+  const chat = async () => {
+    calls.push('deepseek');
+    throw new Error('401 bad key');
+  };
+  const run = async (cmd, args) => {
+    const model = args[args.indexOf('-m') + 1];
+    calls.push(model);
+    return { code: 0, stdout: COMPLETE_ANSWER, stderr: '' };
+  };
+
+  const res = await runAnalysis({
+    prompt: 'p',
+    repoDir: 'C:/repo',
+    run,
+    chat,
+    strategy: 'adaptive',
+    history: { champion: 'deepseek', lastMs: { deepseek: 10_000, 'codex-fast': 90_000 } },
+    log: { warn: (message) => warnings.push(message), info: () => {} },
+    attempts: [
+      { label: 'deepseek', kind: 'chat', model: 'm', timeoutSec: 5 },
+      { label: 'codex-fast', command: 'codex', model: 'fast-model', timeoutSec: 5 },
+      { label: 'codex-deep', command: 'codex', model: 'deep-model', timeoutSec: 5 },
+    ],
+  });
+
+  assert.deepEqual(calls, ['deepseek', 'fast-model']);
+  assert.equal(res.engine, 'codex-fast');
+  assert.equal(res.history.champion, 'codex-fast');
+  assert.match(warnings.join('\n'), /优先引擎 deepseek 失败/);
+});
+
+test('adaptive compares both answers when the two engines are close and keeps the more complete one', async () => {
+  const calls = [];
+  const infos = [];
+  const chat = async () => {
+    calls.push('deepseek');
+    return { text: THIN_ANSWER };
+  };
+  const run = async () => {
+    calls.push('codex-fast');
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    return { code: 0, stdout: COMPLETE_ANSWER, stderr: '' };
+  };
+
+  const res = await runAnalysis({
+    prompt: 'p',
+    repoDir: 'C:/repo',
+    run,
+    chat,
+    strategy: 'adaptive',
+    history: { champion: 'deepseek', lastMs: { deepseek: 30_000, 'codex-fast': 32_000 } },
+    log: { info: (message) => infos.push(message), warn: () => {} },
+    attempts: [
+      { label: 'deepseek', kind: 'chat', model: 'm', timeoutSec: 5 },
+      { label: 'codex-fast', command: 'codex', model: 'fast-model', timeoutSec: 5 },
+    ],
+  });
+
+  assert.deepEqual(calls, ['deepseek', 'codex-fast']);
+  assert.equal(res.engine, 'codex-fast');
+  assert.equal(res.history.champion, 'codex-fast');
+  assert.ok(infos.some((message) => message.includes('分析对比')));
+});
+
+test('adaptive breaks a score tie with the faster engine', async () => {
+  const chat = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    return { text: COMPLETE_ANSWER };
+  };
+  const run = async () => ({ code: 0, stdout: COMPLETE_ANSWER, stderr: '' });
+
+  const res = await runAnalysis({
+    prompt: 'p',
+    repoDir: 'C:/repo',
+    run,
+    chat,
+    strategy: 'adaptive',
+    history: { champion: 'deepseek', lastMs: { deepseek: 30_000, 'codex-fast': 32_000 } },
+    attempts: [
+      { label: 'deepseek', kind: 'chat', model: 'm', timeoutSec: 5 },
+      { label: 'codex-fast', command: 'codex', model: 'fast-model', timeoutSec: 5 },
+    ],
+  });
+
+  assert.equal(res.engine, 'codex-fast');
+});
+
+test('adaptive does not wait out a hung rival when the first answer is already in', async () => {
+  let aborted = false;
+  const chat = async () => ({ text: COMPLETE_ANSWER });
+  const run = async (cmd, args, opts) =>
+    new Promise((resolve) => {
+      opts.signal.addEventListener('abort', () => {
+        aborted = true;
+        resolve({ code: 124, stdout: '', stderr: '已取消' });
+      }, { once: true });
+    });
+
+  const started = Date.now();
+  const res = await runAnalysis({
+    prompt: 'p',
+    repoDir: 'C:/repo',
+    run,
+    chat,
+    strategy: 'adaptive',
+    compareGraceMs: 30,
+    history: { champion: 'deepseek', lastMs: { deepseek: 30_000, 'codex-fast': 32_000 } },
+    attempts: [
+      { label: 'deepseek', kind: 'chat', model: 'm', timeoutSec: 5 },
+      { label: 'codex-fast', command: 'codex', model: 'fast-model', timeoutSec: 5 },
+    ],
+  });
+
+  assert.equal(res.engine, 'deepseek');
+  assert.equal(aborted, true);
+  assert.ok(
+    res.history.lastMs['codex-fast'] >= 20,
+    'the still-running rival must be recorded as at least as slow as the grace window',
+  );
+  assert.ok(Date.now() - started < 2000);
+});
+
+test('adaptive races the fast engines on the first call and remembers the winner', async () => {
+  const calls = [];
+  let aborted = false;
+  const chat = async () => {
+    calls.push('deepseek');
+    return { text: COMPLETE_ANSWER };
+  };
+  const run = async (cmd, args, opts) => {
+    calls.push('codex-fast');
+    return new Promise((resolve) => {
+      opts.signal.addEventListener('abort', () => {
+        aborted = true;
+        resolve({ code: 124, stdout: '', stderr: '已取消' });
+      }, { once: true });
+    });
+  };
+
+  const res = await runAnalysis({
+    prompt: 'p',
+    repoDir: 'C:/repo',
+    run,
+    chat,
+    strategy: 'adaptive',
+    attempts: [
+      { label: 'deepseek', kind: 'chat', model: 'm', timeoutSec: 5 },
+      { label: 'codex-fast', command: 'codex', model: 'fast-model', timeoutSec: 5 },
+    ],
+  });
+
+  assert.deepEqual(calls, ['deepseek', 'codex-fast']);
+  assert.equal(res.engine, 'deepseek');
+  assert.equal(res.history.champion, 'deepseek');
+  assert.equal(aborted, true, 'the slower engine is cancelled once the first answer is in');
+  assert.equal(
+    res.history.lastMs['codex-fast'],
+    undefined,
+    'an aborted rival has no successful timing, so the champion is preferred next time',
+  );
+});
+
+test('adaptive does not remember a fast failure as a latency baseline', async () => {
+  const chat = async () => {
+    throw new Error('401 bad key');
+  };
+  const run = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    return { code: 0, stdout: COMPLETE_ANSWER, stderr: '' };
+  };
+
+  const res = await runAnalysis({
+    prompt: 'p',
+    repoDir: 'C:/repo',
+    run,
+    chat,
+    strategy: 'adaptive',
+    attempts: [
+      { label: 'deepseek', kind: 'chat', model: 'm', timeoutSec: 5 },
+      { label: 'codex-fast', command: 'codex', model: 'fast-model', timeoutSec: 5 },
+    ],
+  });
+
+  assert.equal(res.engine, 'codex-fast');
+  assert.equal(res.history.champion, 'codex-fast');
+  assert.equal(res.history.lastMs.deepseek, undefined);
+});
+
+test('adaptive prefers the champion when the rival has never succeeded', async () => {
+  const calls = [];
+  const chat = async () => {
+    calls.push('deepseek');
+    return { text: COMPLETE_ANSWER };
+  };
+  const run = async () => {
+    calls.push('codex-fast');
+    return { code: 0, stdout: COMPLETE_ANSWER, stderr: '' };
+  };
+
+  const res = await runAnalysis({
+    prompt: 'p',
+    repoDir: 'C:/repo',
+    run,
+    chat,
+    strategy: 'adaptive',
+    history: { champion: 'deepseek', lastMs: { deepseek: 20_000 } },
+    attempts: [
+      { label: 'deepseek', kind: 'chat', model: 'm', timeoutSec: 5 },
+      { label: 'codex-fast', command: 'codex', model: 'fast-model', timeoutSec: 5 },
+    ],
+  });
+
+  assert.deepEqual(calls, ['deepseek']);
+  assert.equal(res.engine, 'deepseek');
+  assert.equal(res.history.champion, 'deepseek');
+});
+
+test('adaptive keeps the old champion when only the last-resort engine succeeds', async () => {
+  const calls = [];
+  const chat = async () => {
+    calls.push('deepseek');
+    throw new Error('down');
+  };
+  const run = async (cmd, args) => {
+    const model = args[args.indexOf('-m') + 1];
+    calls.push(model);
+    if (model === 'fast-model') return { code: 1, stdout: '', stderr: 'fast down' };
+    return { code: 0, stdout: COMPLETE_ANSWER, stderr: '' };
+  };
+
+  const res = await runAnalysis({
+    prompt: 'p',
+    repoDir: 'C:/repo',
+    run,
+    chat,
+    strategy: 'adaptive',
+    history: { champion: 'deepseek', lastMs: { deepseek: 10_000, 'codex-fast': 90_000 } },
+    log: { warn: () => {}, info: () => {} },
+    attempts: [
+      { label: 'deepseek', kind: 'chat', model: 'm', timeoutSec: 5 },
+      { label: 'codex-fast', command: 'codex', model: 'fast-model', timeoutSec: 5 },
+      { label: 'codex-deep', command: 'codex', model: 'deep-model', timeoutSec: 5 },
+    ],
+  });
+
+  assert.deepEqual(calls, ['deepseek', 'fast-model', 'deep-model']);
+  assert.equal(res.engine, 'codex-deep');
+  assert.equal(res.history.champion, 'deepseek');
+  assert.equal(res.history.lastMs['codex-fast'], 90_000);
 });

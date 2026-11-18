@@ -212,6 +212,39 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
       return [...(data.items ?? [])].reverse();
     },
 
+    // Event processing runs as the bot and never sees the poll cursor: one
+    // message by id plus the chat's recent page for context.
+    async getMessage(messageId) {
+      const safeMessageId = requireSafeId('messageId', messageId);
+      const data = await call(
+        ['api', 'GET', `${MESSAGES_PATH}/${safeMessageId}`],
+        undefined,
+        BOT_IDENTITY,
+      );
+      const item = Array.isArray(data.items) ? data.items[0] : undefined;
+      if (!item || typeof item !== 'object' || typeof item.message_id !== 'string') {
+        throw new LarkError('message not found');
+      }
+      return item;
+    },
+
+    async listMessagesAsBot(chatId, { pageSize = 50 } = {}) {
+      const safeChatId = requireSafeId('chatId', chatId);
+      const data = await call([
+        'api',
+        'GET',
+        MESSAGES_PATH,
+        '--params',
+        JSON.stringify({
+          container_id_type: 'chat',
+          container_id: safeChatId,
+          page_size: pageSize,
+          sort_type: 'ByCreateTimeDesc',
+        }),
+      ], undefined, BOT_IDENTITY);
+      return [...(data.items ?? [])].reverse();
+    },
+
     // The CLI writes the binary itself and reports where; nothing binary ever
     // crosses the runner, whose stdout is decoded as UTF-8. `--output` must
     // live under the account temp directory (see config.paths.imagesDir).

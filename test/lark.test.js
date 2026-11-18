@@ -701,3 +701,36 @@ test('recall withdraws a message with the identity that sent it', async () => {
   await createLark({ run: legacy.run }).recall('om_2');
   assert.deepEqual(legacy.calls[0].args, ['api', 'DELETE', '/open-apis/im/v1/messages/om_2', '--as', 'user', '--json']);
 });
+
+test('getMessage reads one raw message with the bot identity', async () => {
+  const raw = {
+    message_id: 'om_1',
+    chat_id: 'oc_x',
+    msg_type: 'file',
+    create_time: '1790000000000',
+    body: { content: JSON.stringify({ file_key: 'file_x', file_name: 'a.docx', file_size: 10 }) },
+    sender: { id: 'ou_sender', sender_type: 'user' },
+    mentions: [],
+  };
+  const { calls, run } = capture(() => envelope({ items: [raw] }));
+
+  const msg = await createLark({ run }).getMessage('om_1');
+
+  assert.equal(msg.body.content.includes('file_key'), true);
+  assert.deepEqual(calls[0].args.slice(0, 3), ['api', 'GET', '/open-apis/im/v1/messages/om_1']);
+  assert.equal(flag(calls[0].args, '--as'), 'bot');
+});
+
+test('listMessagesAsBot reads the group page with the bot identity', async () => {
+  const items = [
+    { message_id: 'om_2', create_time: '1790000000200', body: { content: '{}' } },
+    { message_id: 'om_1', create_time: '1790000000100', body: { content: '{}' } },
+  ];
+  const { calls, run } = capture(() => envelope({ items }));
+
+  const rows = await createLark({ run }).listMessagesAsBot('oc_x', { pageSize: 5 });
+
+  assert.deepEqual(rows.map((m) => m.message_id), ['om_1', 'om_2']);
+  assert.equal(flag(calls[0].args, '--as'), 'bot');
+  assert.equal(jsonFlag(calls[0].args, '--params').container_id, 'oc_x');
+});

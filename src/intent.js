@@ -9,6 +9,37 @@ const URL_PATTERN = /https?:\/\/[^\s<>"'）)】\]]+/gi;
 const DOC_PATH = /^\/(docx|wiki|sheets)\/([A-Za-z0-9]{10,})/;
 const EXPLICIT_FAULT = /故障排查|故障排除/;
 
+const ANALYSIS_VERB = /(分析|看一下|看下|看看|检查|提取|拆解|整理)/;
+const DOCUMENT_NOUN = /(文档|需求|表格|这份|这篇)/;
+
+// A message sent right after a document link often says only "帮我分析这份
+// 文档". It is still the document request, not a fault-triage question.
+export function isAnalysisFollowUp(text) {
+  const value = String(text ?? '').trim();
+  return value !== '' && ANALYSIS_VERB.test(value)
+    && (DOCUMENT_NOUN.test(value) || value.length <= 12);
+}
+
+// The most recent document link from the same sender, used when the link
+// message itself was lost (edited, transient API failure) and only the
+// follow-up sentence reached the engine.
+export function findRecentDocLink(messages, current, documentHosts, { limit = 5 } = {}) {
+  const list = Array.isArray(messages) ? messages : [];
+  const index = list.indexOf(current);
+  const end = index < 0 ? list.length : index;
+  const start = Math.max(0, end - limit);
+  const actor = current?.sender?.id ?? current?.sender?.open_id ?? '';
+  for (let i = end - 1; i >= start; i -= 1) {
+    const item = list[i];
+    const sender = item?.sender?.id ?? item?.sender?.open_id ?? '';
+    if (sender !== actor) continue;
+    const links = extractDocLinks(extractPlainText(item), documentHosts);
+    if (links.length === 1) return { message: item, link: links[0] };
+    if (links.length > 1) return null;
+  }
+  return null;
+}
+
 export function extractDocLinks(text, documentHosts) {
   const hosts = new Set(
     (Array.isArray(documentHosts) ? documentHosts : [])

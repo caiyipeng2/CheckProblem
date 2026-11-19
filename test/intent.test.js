@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyIntent, extractDocLinks } from '../src/intent.js';
+import { classifyIntent, extractDocLinks, findRecentDocLink, isAnalysisFollowUp } from '../src/intent.js';
 
 const OPTIONS = {
   keyword: '蔡龙',
@@ -98,4 +98,33 @@ test('a spreadsheet link is recognized as a document link', () => {
   const [link] = extractDocLinks('https://hellowd.feishu.cn/sheets/PKLnsHeRShnUlNtgEGwcyw2Mn6d', ['hellowd.feishu.cn']);
   assert.equal(link.kind, 'sheets');
   assert.equal(link.token, 'PKLnsHeRShnUlNtgEGwcyw2Mn6d');
+});
+
+test('a short analysis follow-up is still a document request', () => {
+  assert.equal(isAnalysisFollowUp('帮我分析这份文档'), true);
+  assert.equal(isAnalysisFollowUp('蔡龙 分析一下'), true);
+  assert.equal(isAnalysisFollowUp('这个文档不错'), false);
+  assert.equal(isAnalysisFollowUp('今天吃什么'), false);
+});
+
+test('the nearest same-sender document link is recovered from context', () => {
+  const link = textMessage('https://hellowd.feishu.cn/docx/OCgddiDEfo9jojxG5v1cMsh5n1w');
+  link.sender.id = 'ou_planner';
+  const other = textMessage('https://hellowd.feishu.cn/docx/AAAAAAAAAAAA');
+  other.sender.id = 'ou_other';
+  const follow = textMessage('蔡龙 帮我分析这份文档');
+  follow.sender.id = 'ou_planner';
+
+  const found = findRecentDocLink([link, other, follow], follow, OPTIONS.documentHosts);
+  assert.equal(found.link.token, 'OCgddiDEfo9jojxG5v1cMsh5n1w');
+  assert.equal(found.message, link);
+});
+
+test('a link from another sender is not reused for a follow-up', () => {
+  const link = textMessage('https://hellowd.feishu.cn/docx/OCgddiDEfo9jojxG5v1cMsh5n1w');
+  link.sender.id = 'ou_other';
+  const follow = textMessage('蔡龙 帮我分析这份文档');
+  follow.sender.id = 'ou_planner';
+
+  assert.equal(findRecentDocLink([link, follow], follow, OPTIONS.documentHosts), null);
 });

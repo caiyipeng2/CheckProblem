@@ -31,7 +31,7 @@ import { requirementTargets } from '../src/requirement-config.js';
 import { createRequirementRequests } from '../src/requirement-requests.js';
 import { createM1Runtime } from '../src/m1-wiring.js';
 import { startMessageEvents } from '../src/message-events.js';
-import { createEventDeduper, normalizeEvent } from '../src/event-intake.js';
+import { createEventDeduper, isIntakeEvent, normalizeEvent } from '../src/event-intake.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -331,13 +331,12 @@ async function main() {
       eventsStarted = true;
       const runEvent = (event) => {
         if (stopping) return;
-        if (event?.chat_type === 'p2p') return;
-        if (event?.sender_type === 'bot') return;
-        if (typeof event?.update_time === 'string' && event.update_time !== '') return;
-        if (typeof event?.chat_id !== 'string' || !eventChats.has(event.chat_id)) return;
+        if (!isIntakeEvent(event, { eventChats })) return;
         if (!eventDedupe.claim(event.message_id)) return;
         const task = (async () => {
-          const message = await normalizeEvent(event, { lark, contextMessages: config.contextMessages });
+          const message = await normalizeEvent(event, {
+            lark, contextMessages: config.contextMessages, log,
+          });
           if (message === null) return;
           const batch = [...(Array.isArray(message.context) ? message.context : []), message];
           await engine.handleEventMessage(message, { batch });

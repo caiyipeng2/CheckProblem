@@ -337,8 +337,9 @@ node bin/checkproblem.js --config state/card-test/config.json
 ```
 
 - 停止：先确认该 PID 的命令行确实包含上面的 `--config`，再终止；不要按进程名批量杀。
+- **停止前先确认没有 M1 分析在进行**：`state/m1/ledger.json` 里不能有 `analyzing` / `reading` / `submitting` 的 run，日志也不能有最近的 `work slot held by m1-link`。`Stop-Process` / `taskkill /F` 是硬杀，会绕过优雅收尾，把进行中的 M1 标成 `M1_INTERRUPTED` 并在群里显示分析失败；等它出草稿或失败后再重启。
 - 重启：配置只在启动时读取，改完配置必须重启才生效。Windows 下用 `Start-Process` 脱离当前 shell 启动，日志见 `state/card-test/logs/app-<日期>.log`。
-- 正常关闭会先停止收新事件、在有界时间内等待已发起操作结束并持久化，最后释放进程锁；`SIGKILL` 无法等待，只能靠下次启动的未知结果恢复。
+- 正常关闭会先停止收新事件、在有界时间内等待已发起操作结束并持久化，最后释放进程锁；`SIGKILL` 无法等待，只能靠下次启动的未知结果恢复。硬杀不会等待 M1，重启前的人工空闲检查不能省。
 
 ### 回滚代码时台账必须保留
 

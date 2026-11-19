@@ -974,3 +974,49 @@ test('a document link still reaches troubleshooting when M1 is off', async () =>
 
   assert.equal(h.state.job.status, 'awaiting');
 });
+
+test('an event follow-up reuses the preceding document link when the link event was lost', async () => {
+  const consumed = [];
+  const m1 = {
+    async handleMessage(message) {
+      let text = '';
+      try {
+        text = JSON.parse(message.body?.content ?? message.content ?? '{}').text ?? '';
+      } catch {
+        text = '';
+      }
+      consumed.push(text);
+      return text.includes('hellowd.feishu.cn/docx/');
+    },
+  };
+  const h = harness({
+    m1,
+    configOverrides: {
+      intake: { eventChats: ['oc_evt'] },
+      m1: { documentHosts: ['hellowd.feishu.cn'] },
+    },
+  });
+  h.setBatch([]);
+  await h.engine.tick();
+
+  const link = {
+    ...msg('om_link', NOW, 'https://hellowd.feishu.cn/docx/M8QOd2M4HoX2KxxHpmXc6krcnzc', 'ou_planner'),
+    chat_id: 'oc_evt',
+  };
+  const follow = {
+    ...msg('om_follow', NOW + 100, '蔡龙 帮我分析这份文档', 'ou_planner'),
+    chat_id: 'oc_evt',
+  };
+
+  const result = await h.engine.handleEventMessage(follow, { batch: [link, follow] });
+
+  assert.equal(result, true);
+  assert.equal(consumed.length, 2);
+  assert.match(consumed[1], /M8QOd2M4HoX2KxxHpmXc6krcnzc/);
+  assert.match(consumed[1], /帮我分析这份文档/);
+  assert.equal(
+    h.replies.some((reply) => /请说明要做什么/.test(reply.text)),
+    false,
+    'the follow-up must not fall back to the fault intent card',
+  );
+});

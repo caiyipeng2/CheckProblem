@@ -18,7 +18,7 @@ import {
 } from './reply.js';
 import { createCardRequests } from './card-requests.js';
 import { buildIntentCard, buildIntentHelpCard, buildIntentResolvedCard } from './intent-card.js';
-import { classifyIntent } from './intent.js';
+import { classifyIntent, findRecentDocLink, isAnalysisFollowUp } from './intent.js';
 import { clearImages, collectImages, imageDirFor, uniqueRefs } from './images.js';
 import { createWorkSlot } from './work-slot.js';
 
@@ -361,6 +361,10 @@ export function createEngine({
       markChatSeen(chatId, message);
       saveState(state);
     };
+    const messages = Array.isArray(batch) && batch.length > 0
+      ? batch
+      : [...(Array.isArray(message.context) ? message.context : []), message];
+    const intent = intentOf(message);
 
     if (await requirementConsumed(message)) {
       seen();
@@ -376,9 +380,28 @@ export function createEngine({
       return true;
     }
 
-    const messages = Array.isArray(batch) && batch.length > 0
-      ? batch
-      : [...(Array.isArray(message.context) ? message.context : []), message];
+    // The link message can be lost (an edited copy, or a transient read error)
+    // while the follow-up "帮我分析这份文档" still arrives. Reuse the nearest
+    // same-sender link in the context instead of offering a fault card.
+    if (intent.kind === 'ask' && isAnalysisFollowUp(extractPlainText(message))) {
+      const followed = findRecentDocLink(messages, message, documentHosts);
+      if (followed) {
+        const merged = {
+          ...message,
+          content: JSON.stringify({
+            text: `${extractPlainText(followed.message).trim()}\n${extractPlainText(message).trim()}`,
+          }),
+        };
+        if (await m1Consumed(merged)) {
+          log?.info?.(
+            `M1 document follow-up ${message.message_id} used the link in ${followed.message.message_id}`,
+          );
+          seen();
+          return true;
+        }
+      }
+    }
+
     const current = eventJobOf(chatId);
     if (current?.status === 'awaiting') {
       let attached = 0;
@@ -399,7 +422,6 @@ export function createEngine({
           return true;
         }
       }
-      const intent = intentOf(message);
       if (!attached && intent.kind === 'fault') await notice(message.message_id, BUSY_NOTICE);
       seen();
       return true;
@@ -410,7 +432,6 @@ export function createEngine({
       return true;
     }
 
-    const intent = intentOf(message);
     if (intent.kind === 'none' || intent.kind === 'm1_document') {
       seen();
       return false;

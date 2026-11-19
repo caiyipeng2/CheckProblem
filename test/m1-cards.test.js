@@ -135,6 +135,21 @@ test('the analysis failure card carries only the fixed code', () => {
 
   assert.match(text, /分析失败/);
   assert.match(text, /MODEL_ACCESS_NOT_AUTHORIZED/);
+  assert.match(text, /请检查模型配置/);
+});
+
+test('an interrupted analysis is not blamed on model configuration', () => {
+  const card = buildAnalysisCard({
+    status: 'analysis_failed',
+    file: { fileName: '需求.docx', bytes: 2048 },
+    errorCode: 'M1_INTERRUPTED',
+    runId: 'run-1',
+  });
+  const text = JSON.stringify(card);
+
+  assert.match(text, /M1_INTERRUPTED/);
+  assert.match(text, /服务重启|崩溃|中断/);
+  assert.doesNotMatch(text, /请检查模型配置/);
 });
 
 const REVIEW_ANALYSIS = {

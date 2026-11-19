@@ -164,7 +164,12 @@ export function buildAnalysisCard({
     elements.push(div('用例必须逐条人工审核；未通过的用例不会写入 TAPD。'));
   } else if (status === 'analysis_failed') {
     elements.push(div(`错误码：${clip(errorCode, 60) || 'M1_ANALYSIS_FAILED'}`));
-    elements.push(div('请检查模型配置后重新发送文件。'));
+    const advice = errorCode === 'M1_INTERRUPTED'
+      ? '分析被服务重启或崩溃中断，请重新发送文档链接/文件。'
+      : errorCode === 'M1_OUTPUT_INVALID'
+        ? '模型返回的分析结构不完整，请重新发送；连续失败再检查模型配置。'
+        : '请检查模型配置后重新发送文件。';
+    elements.push(div(advice));
   } else if (status === 'duplicate') {
     elements.push(div('该文档与已有分析相同，已复用旧结果，没有重复调用模型。'));
   } else {

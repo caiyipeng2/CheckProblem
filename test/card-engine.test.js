@@ -156,6 +156,31 @@ for (const text of ['uid：16115645 奖励未到账', '玩家反馈奖励未到�
   });
 }
 
+test('a transient running-card update failure is retried before the query runs', async () => {
+  let updates = 0;
+  const applied = [];
+  const h = harness({
+    lark: {
+      updateCard: async (id, card) => {
+        updates += 1;
+        if (updates === 1) throw new Error('server time out error');
+        applied.push({ id, card });
+      },
+    },
+  });
+  h.setBatch([message('om_q', '蔡龙 查询奖励 报错', 20, 'ou_self')]);
+  await h.engine.tick();
+
+  h.engine.enqueueCardAction(h.event('start'));
+  await h.engine.tick();
+  await h.engine.whenIdle();
+
+  assert.ok(updates >= 2, `expected a retry, got ${updates} update(s)`);
+  assert.ok(applied.length > 0, 'the retried running card was applied');
+  assert.ok(h.calls.some(([action]) => action === 'analysis'), 'the query must still run');
+  assert.match(JSON.stringify(h.cards.at(-1).card), /分析结果/);
+});
+
 test('feedback terms in bot replies never open cards or receive busy notices', async () => {
   const h = harness();
   const bot = message('om_bot_feedback', 'uid：16115645 玩家反馈，麻烦有时间看看', 20, 'cli_bot');

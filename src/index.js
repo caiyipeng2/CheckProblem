@@ -29,6 +29,9 @@ const PAGE_SIZE = 50;
 
 // One line per ten minutes proves the poll is alive without one line per tick.
 const HEARTBEAT_INTERVAL_MS = 10 * 60 * 1000;
+// One short retry for the visible running-card update; the bot card API can
+// time out transiently right after a press.
+const RUNNING_CARD_RETRY_MS = 1_000;
 
 // One group line must not dominate the prompt.
 const CONTEXT_LINE_CHARS = 200;
@@ -534,7 +537,24 @@ export function createEngine({
       // for the reply at the end.
       let runningCardError = null;
       const runningCard = job.card
-        ? cardApi.update(job).catch((err) => { runningCardError = err; })
+        ? (async () => {
+            // The bot card API occasionally times out at the exact moment a
+            // query starts. One short retry keeps the visible 查询中 state
+            // instead of aborting the whole query behind an invisible press.
+            for (let attempt = 0; attempt < 2; attempt += 1) {
+              try {
+                await cardApi.update(job);
+                runningCardError = null;
+                return;
+              } catch (err) {
+                runningCardError = err;
+                if (attempt === 0) {
+                  log?.warn?.(`running card update failed, retrying: ${err?.message ?? err}`);
+                  await new Promise((resolve) => setTimeout(resolve, RUNNING_CARD_RETRY_MS));
+                }
+              }
+            }
+          })()
         : null;
       const confirmer = await confirmerFor(msg);
       if (runningCard) await runningCard;

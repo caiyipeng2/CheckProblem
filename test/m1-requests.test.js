@@ -1057,6 +1057,37 @@ test('a planner on the auto list triggers without being addressed', async (t) =>
   assert.equal(h.store.list()[0].status, 'drafted');
 });
 
+test('an art/UI document from an auto planner is skipped before a run starts', async (t) => {
+  const h = makeHarness(t, {
+    m1Overrides: { ...LINK_M1, auto: { enabled: true, senders: ['南柯'] } },
+    larkOverrides: {
+      async getSenderName() { return '南柯'; },
+      async getDocumentMeta() { return { title: '原始人V2美术需求清单' }; },
+    },
+  });
+
+  assert.equal(await h.requests.handleMessage(textMessage('om_1', `美术需求 ${LINK}`, 'ou_planner')), true);
+  await h.requests.whenIdle();
+
+  assert.equal(h.store.list().length, 0);
+  assert.equal(h.bridgeCalls.some((call) => call.op === 'analyze'), false);
+  assert.match(ops(h.larkCalls, 'reply').at(-1).text, /美术|跳过/);
+});
+
+test('an explicit analysis request still analyzes an art/UI document', async (t) => {
+  const h = makeHarness(t, {
+    m1Overrides: LINK_M1,
+    larkOverrides: { async getDocumentMeta() { return { title: 'UI 设计稿' }; } },
+  });
+
+  assert.equal(await h.requests.handleMessage(textMessage('om_1', `蔡龙 帮我分析这份文档 ${LINK}`)), true);
+  await h.requests.whenIdle();
+
+  const [run] = h.store.list();
+  assert.equal(run.status, 'drafted');
+  assert.equal(run.file.fileName, 'UI 设计稿');
+});
+
 test('an auto-listed planner can also upload a file without a command', async (t) => {
   const h = makeHarness(t, {
     m1Overrides: { ...LINK_M1, auto: { enabled: true, senders: ['南柯'] } },
@@ -1067,6 +1098,19 @@ test('an auto-listed planner can also upload a file without a command', async (t
   await h.requests.whenIdle();
 
   assert.equal(h.store.list()[0].status, 'drafted');
+});
+
+test('an art/UI file from an auto planner is skipped without a run', async (t) => {
+  const h = makeHarness(t, {
+    m1Overrides: { ...LINK_M1, auto: { enabled: true, senders: ['南柯'] } },
+    larkOverrides: { async getSenderName() { return '南柯'; } },
+  });
+
+  assert.equal(await h.requests.handleMessage(fileMessage('om_1', '美术需求.docx', { sender: 'ou_planner' })), true);
+  await h.requests.whenIdle();
+
+  assert.equal(h.store.list().length, 0);
+  assert.match(ops(h.larkCalls, 'reply').at(-1).text, /美术|跳过/);
 });
 
 test('an addressed link from a stranger is refused before fetching', async (t) => {
@@ -1335,6 +1379,24 @@ test('a spreadsheet link is read into markdown tables and analyzed', async (t) =
   assert.match(doc, /伐木狗策划工作分配/);
   assert.match(doc, /## Sheet1/);
   assert.match(doc, /金币/);
+});
+
+test('an art/UI spreadsheet from an auto planner is skipped without a run', async (t) => {
+  const h = makeHarness(t, {
+    m1Overrides: { ...LINK_M1, auto: { enabled: true, senders: ['南柯'] } },
+    larkOverrides: {
+      async getSenderName() { return '南柯'; },
+      async getWorkbookInfo() {
+        return { title: '美术资源排期', revision: 1, sheets: [{ sheetId: 's1', sheetName: 'S', hidden: false }] };
+      },
+    },
+  });
+
+  assert.equal(await h.requests.handleMessage(textMessage('om_1', `美术资源 ${SHEET_LINK}`, 'ou_planner')), true);
+  await h.requests.whenIdle();
+
+  assert.equal(h.store.list().length, 0);
+  assert.match(ops(h.larkCalls, 'reply').at(-1).text, /美术|跳过/);
 });
 
 test('the same spreadsheet revision is reused and a new revision reruns', async (t) => {

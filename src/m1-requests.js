@@ -46,6 +46,7 @@ import {
 import { parseResultReply } from './m1-result-input.js';
 import { buildCaseName, caseExists, caseMarker, planCaseBatch } from './m1-tapd-cases.js';
 import { extractPlainText, hasTrigger } from './trigger.js';
+import { isArtOnlyTitle, isExplicitAnalysis } from './m1-gate.js';
 
 const PENDING_TTL_MS = 5 * 60 * 1000;
 const ASSET_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'm1-asset-extract.py');
@@ -142,6 +143,11 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     } catch (error) {
       logLine('warn', `m1 notice failed: ${error?.message ?? 'M1_NOTICE'}`);
     }
+  }
+
+  function artSkipNotice(title) {
+    const label = String(title ?? '').trim().slice(0, 80) || '该文档';
+    return `检测到「${label}」是美术/UI类文档，已跳过自动需求分析。如需分析，请 @${config?.triggerKeyword || '蔡龙'} 并明确说明“分析这份文档”。`;
   }
 
   async function showCard(chatId, card) {
@@ -1724,7 +1730,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     return found;
   }
 
-  async function analyzeSheetLink({ message, link, actor, mode = 'analyze' }) {
+  async function analyzeSheetLink({ message, link, actor, mode = 'analyze', explicit = false }) {
     const useModel = modelAllowed && mode === 'analyze';
     const kind = useModel ? 'analyze' : 'extract';
     let info;
@@ -1741,6 +1747,10 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       .filter((sheet) => sheet.hidden !== true && sheet.sheetId !== '')
       .slice(0, 10);
     const title = String(info?.title ?? '').trim() || `飞书表格 ${link.token.slice(-8)}`;
+    if (!explicit && isArtOnlyTitle(title)) {
+      await notify(message.message_id, artSkipNotice(title));
+      return;
+    }
 
     const received = [];
     const mentions = new Map();
@@ -1768,6 +1778,7 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
           link: { url: token, token, kind: 'docx', host: link.host },
           actor,
           mode,
+          explicit,
         });
       }
       return;
@@ -1852,9 +1863,9 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     }
   }
 
-  async function analyzeLink({ message, link, actor, mode = 'analyze' }) {
+  async function analyzeLink({ message, link, actor, mode = 'analyze', explicit = false }) {
     if (link.kind === 'sheets') {
-      await analyzeSheetLink({ message, link, actor, mode });
+      await analyzeSheetLink({ message, link, actor, mode, explicit });
       return;
     }
     const useModel = modelAllowed && mode === 'analyze';
@@ -1901,6 +1912,10 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
       logLine('warn', `m1 doc meta failed: ${error?.message ?? 'M1_DOC_META'}`);
     }
     const fileName = cleanTitle(meta?.title) || titleOf(content) || `飞书文档 ${docId.slice(-8)}`;
+    if (!explicit && isArtOnlyTitle(fileName)) {
+      await notify(message.message_id, artSkipNotice(fileName));
+      return;
+    }
     const file = { fileName, fileSize: bytes };
     const { run, cardMessageId } = await beginRun({ message, file, actor, kind });
     const runId = run.runId;
@@ -2011,8 +2026,9 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
         return true;
       }
       const mode = window !== undefined ? window.mode : 'analyze';
+      const explicit = window !== undefined || isExplicitAnalysis(message, config?.triggerKeyword);
       const started = slot.tryStart('m1-link', () => analyzeLink({
-        message, link: links[0], actor, mode,
+        message, link: links[0], actor, mode, explicit,
       }));
       if (!started.accepted) {
         await notify(message.message_id, NOTICES.busy);
@@ -2039,6 +2055,12 @@ export function createM1Requests({ config, store, bridge, lark, slot, doc = null
     if (entry !== undefined && !authorized) {
       pending.delete(actor);
       await notify(message.message_id, NOTICES.forbidden);
+      return true;
+    }
+
+    const explicit = entry !== undefined || isExplicitAnalysis(message, config?.triggerKeyword);
+    if (!explicit && isArtOnlyTitle(file.fileName)) {
+      await notify(message.message_id, artSkipNotice(file.fileName));
       return true;
     }
 

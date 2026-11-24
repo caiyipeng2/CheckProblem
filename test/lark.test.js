@@ -293,6 +293,25 @@ test('getSenderName returns an empty string for an unsafe open id', async () => 
   assert.equal(warnings.length, 1);
 });
 
+test('sendUserText sends a private text DM by open_id through stdin', async () => {
+  const { calls, run } = capture(() => envelope({ message_id: 'om_dm' }));
+  const lark = createLark({ run });
+
+  const result = await lark.sendUserText('ou_owner', '授权过期，请重新授权');
+
+  assert.deepEqual(result, { messageId: 'om_dm' });
+  const { cmd, args, opts } = calls[0];
+  assert.equal(cmd, 'lark-cli');
+  assert.deepEqual(args.slice(0, 3), ['api', 'POST', '/open-apis/im/v1/messages']);
+  assert.deepEqual(args.slice(-3), ['--as', 'bot', '--json']);
+  assert.deepEqual(jsonFlag(args, '--params'), { receive_id_type: 'open_id' });
+  assert.equal(flag(args, '--data'), '-');
+  assert.deepEqual(JSON.parse(opts.stdin), {
+    receive_id: 'ou_owner', msg_type: 'text', content: JSON.stringify({ text: '授权过期，请重新授权' }),
+  });
+  assert.equal(args.some((arg) => arg.includes('授权过期')), false);
+});
+
 const CARD = { elements: [{ tag: 'markdown', content: '确认 & %SECRET% "按钮"' }] };
 
 for (const [method, id, verb, path, extra] of [

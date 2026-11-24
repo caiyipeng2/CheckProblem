@@ -191,6 +191,23 @@ export function createLark({ run, dryRun = false, log = null, botReplies = false
       return { messageId: data.message_id ?? '' };
     },
 
+    // A private reminder to one user, used when the user identity expires.
+    // The body travels on stdin so its Chinese text and auth URL never enter argv.
+    async sendUserText(openId, text) {
+      const safeOpenId = requireSafeId('openId', openId);
+      const content = textContent(text);
+      if (dryRun) {
+        log?.info?.(`[dry-run] sendUserText ${safeOpenId}`);
+        return { messageId: 'dry-run' };
+      }
+      const data = await call(
+        ['api', 'POST', MESSAGES_PATH, '--params', JSON.stringify({ receive_id_type: 'open_id' }), '--data', '-'],
+        JSON.stringify({ receive_id: safeOpenId, msg_type: 'text', content }),
+        BOT_IDENTITY,
+      );
+      return { messageId: data.message_id ?? '' };
+    },
+
     async listMessages(chatId, { pageSize = 20 } = {}) {
       const safeChatId = requireSafeId('chatId', chatId);
       const data = await call([

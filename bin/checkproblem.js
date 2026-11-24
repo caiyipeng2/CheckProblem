@@ -31,6 +31,7 @@ import { requirementTargets } from '../src/requirement-config.js';
 import { createRequirementRequests } from '../src/requirement-requests.js';
 import { createM1Runtime } from '../src/m1-wiring.js';
 import { startMessageEvents } from '../src/message-events.js';
+import { createAuthAlert, isAuthMissing } from '../src/auth-alert.js';
 import { createEventDeduper, isIntakeEvent, normalizeEvent } from '../src/event-intake.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -279,6 +280,13 @@ async function main() {
   let listener;
   let messageListener = null;
   let maintenanceTimer = null;
+  let lastAuthLogAt = 0;
+  const authAlert = createAuthAlert({
+    config,
+    run,
+    sendText: (openId, text) => lark.sendUserText(openId, text),
+    log,
+  });
   const stop = () => {
     stopping = true;
     wake?.();
@@ -363,6 +371,7 @@ async function main() {
       try {
         await engine.tick();
         failures = 0;
+        authAlert.recovered();
         if (!eventsStarted) await startEventIntake();
       } catch (err) {
         if (err instanceof LarkError && err.missingScopes?.length > 0) {
@@ -370,10 +379,21 @@ async function main() {
           process.exitCode = 1;
           return;
         }
-        failures += 1;
-        log.error(`tick failed (${failures} in a row): ${err?.message ?? err}`);
-        if (failures === ALARM_AFTER_FAILURES) {
-          log.error(`${failures} consecutive failures — check credentials and network before restarting`);
+        if (isAuthMissing(err)) {
+          failures += 1;
+          const attempted = await authAlert.ensure(err);
+          const now = Date.now();
+          if (attempted) lastAuthLogAt = now;
+          else if (now - lastAuthLogAt >= 10 * 60 * 1000) {
+            lastAuthLogAt = now;
+            log.warn('user authorization still missing; run lark-cli auth login --recommend if the reminder did not arrive');
+          }
+        } else {
+          failures += 1;
+          log.error(`tick failed (${failures} in a row): ${err?.message ?? err}`);
+          if (failures === ALARM_AFTER_FAILURES) {
+            log.error(`${failures} consecutive failures — check credentials and network before restarting`);
+          }
         }
       }
       if (once || stopping) return;

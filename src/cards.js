@@ -56,7 +56,7 @@ export function buildQueryCard({ job, projects, tapd = null }) {
   // A finished job is not a closed one: its card may still carry a live TAPD
   // button, so telling the operator to start over makes the filing look broken.
   const note = job.note || (active
-    ? `选择变更会同步给所有成员。请等卡片刷新后再开始；${Math.ceil((job.timeoutSec ?? 600) / 60)} 分钟内有效。`
+    ? `选择变更会同步给所有成员。开始查询会使用当前选择；${Math.ceil((job.timeoutSec ?? 600) / 60)} 分钟内有效。`
     : job.status === 'running'
       ? '正在获取所选分支最新远端代码，请勿重复提交。'
       : superseded

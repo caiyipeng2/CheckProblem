@@ -289,7 +289,7 @@ test('text confirmations cannot bypass card selection', async () => {
   assert.equal(h.calls.length, 0);
 });
 
-test('foreign, stale, malformed and unknown actions never start a query', async () => {
+test('foreign, malformed and unknown actions never start a query', async () => {
   const h = harness();
   await h.engine.tick();
   for (const extra of [
@@ -302,11 +302,6 @@ test('foreign, stale, malformed and unknown actions never start a query', async 
   await h.engine.tick();
   assert.equal(h.calls.length, 0);
   assert.equal(h.state.job.projectId, 'weapon');
-  const stale = h.event('start');
-  h.engine.enqueueCardAction(h.event('branch', 'feature/rewards'));
-  h.engine.enqueueCardAction(stale);
-  await h.engine.tick();
-  assert.equal(h.calls.length, 0);
   assert.equal(h.state.job.status, 'awaiting');
 });
 
@@ -325,7 +320,21 @@ test('a start press from a card that has not refreshed yet still starts the same
   assert.deepEqual(h.calls.map(([action]) => action), ['sync', 'search', 'analysis']);
 });
 
-test('a start press naming a selection the card no longer shows is refused', async () => {
+test('a stale start immediately after a branch change starts the newly selected branch', async () => {
+  const h = harness();
+  await h.engine.tick();
+  const stale = h.event('start');
+  h.engine.enqueueCardAction(h.event('branch', 'feature/rewards'));
+  h.engine.enqueueCardAction(stale);
+  await h.engine.tick();
+  await h.engine.whenIdle();
+
+  assert.deepEqual(h.calls.map(([action]) => action), ['sync', 'search', 'analysis']);
+  const sync = h.calls.find(([action]) => action === 'sync');
+  assert.equal(sync[1].branch, 'feature/rewards');
+});
+
+test('a stale start after a project change starts the newly selected project', async () => {
   const h = harness();
   await h.engine.tick();
   const stale = { ...h.event('start'), action_value: JSON.stringify({
@@ -336,8 +345,11 @@ test('a start press naming a selection the card no longer shows is refused', asy
   await h.engine.tick();
   h.engine.enqueueCardAction(stale);
   await h.engine.tick();
-  assert.equal(h.calls.length, 0);
-  assert.equal(h.state.job.status, 'awaiting');
+  await h.engine.whenIdle();
+
+  assert.deepEqual(h.calls.map(([action]) => action), ['sync', 'search', 'analysis']);
+  const sync = h.calls.find(([action]) => action === 'sync');
+  assert.equal(sync[1].id, 'gear');
 });
 
 test('the card says 查询中 before the confirmer name is looked up', async () => {

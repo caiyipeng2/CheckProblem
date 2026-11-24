@@ -7,6 +7,9 @@ import { WORK_BUSY_NOTICE } from './reply.js';
 import { createWorkSlot } from './work-slot.js';
 
 const REPORT_LIMIT = 20;
+// A start can race the branch/project card refresh; allow it for a short
+// window, still using the selection the coordinator has already applied.
+const SELECTION_GRACE_MS = 10_000;
 // TAPD's image upload accepts these only; src/images.js also keeps webp because
 // the model gateways take it, so the ticket path filters again.
 const TAPD_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/bmp']);
@@ -21,6 +24,7 @@ export function createCardRequests({
   const workSlot = slot ?? createWorkSlot({ log });
   const queue = [];
   let draining = null;
+  let selectionChanged = null;
   // Queries started behind the slot are tracked, not awaited: the drain must
   // stay short so the poll and the review cards keep working during a query.
   const starts = new Set();
@@ -369,14 +373,19 @@ export function createCardRequests({
       if (job.revision !== event.revision) {
         // The card on screen may not have refreshed yet, so its revision is
         // behind. A start that names the project and branch still shown is the
-        // press the operator meant; anything else would reinterpret a control
-        // that has since moved.
+        // press the operator meant; so is a start that immediately follows the
+        // operator's own branch/project change, even though the card it was
+        // clicked on still carries the previous selection.
         const sameSelection = event.action === 'start'
           && event.projectId === job.projectId && event.branch === job.branch;
-        if (!sameSelection) {
+        const justSelected = event.action === 'start'
+          && selectionChanged?.requestId === job.requestId
+          && clock() - selectionChanged.at <= SELECTION_GRACE_MS;
+        if (!sameSelection && !justSelected) {
           log?.warn?.('ignoring an action on an outdated card revision');
           continue;
         }
+        if (justSelected) log?.info?.('start accepted after a just-changed selection');
       }
       if (event.action === 'project') {
         if (!config.projects.some((p) => p.id === event.option)) continue;
@@ -385,6 +394,7 @@ export function createCardRequests({
         card(candidate);
         Object.assign(job, candidate);
         await publish(job);
+        selectionChanged = { requestId: job.requestId, at: clock() };
       } else if (event.action === 'branch') {
         if (!buildBranchOptions(job).some((option) => option.value === event.option)) continue;
         const candidate = { ...job, revision: job.revision + 1 };
@@ -393,6 +403,7 @@ export function createCardRequests({
         card(candidate);
         Object.assign(job, candidate);
         await publish(job);
+        selectionChanged = { requestId: job.requestId, at: clock() };
       } else if (event.action === 'start') {
         const project = config.projects.find((p) => p.id === job.projectId);
         if (!project || !job.branch || !job.branches.includes(job.branch)) continue;
@@ -416,10 +427,12 @@ export function createCardRequests({
         ));
         if (!reservation?.accepted) {
           await busyNotice(job);
+          selectionChanged = null;
           continue;
         }
         job.status = 'running';
         saveState(state);
+        selectionChanged = null;
         trackStart(reservation.done);
       }
     }

@@ -99,7 +99,8 @@ test('runAnalysis invokes codex in read-only sandbox and returns text', async ()
   assert.match(res.text, /配置缺失/);
   assert.equal(calls[0].cmd, 'codex');
   assert.ok(calls[0].args.includes('read-only'));
-  assert.equal(calls[0].opts.stdin, 'p');
+  assert.match(calls[0].opts.stdin, /^p\n\n【引擎能力】/);
+  assert.match(calls[0].opts.stdin, /只读的仓库检索与读取工具/);
   assert.equal(calls[0].opts.timeoutMs, 60000);
 });
 
@@ -121,7 +122,8 @@ test('runAnalysis passes exact argv, stdin and a millisecond timeout', async () 
     '--ephemeral',
     '-',
   ]);
-  assert.deepEqual(seen.opts, { stdin: 'hello', timeoutMs: 90000 });
+  assert.equal(seen.opts.timeoutMs, 90000);
+  assert.match(seen.opts.stdin, /^hello\n\n【引擎能力】/);
   assert.ok(
     !seen.args.some((a) => a === '--json' || a === '--full-auto' || a.startsWith('--dangerously')),
     'argv contains a flag that relaxes the sandbox or changes the output format',
@@ -238,8 +240,10 @@ test('runAnalysis falls back to the next engine when the first one times out', a
   assert.equal(res.text, '【结论】配置缺失');
   assert.equal(res.engine, 'deepseek');
   assert.equal(seen.length, 2);
-  assert.deepEqual(seen[0].opts, { stdin: 'p', timeoutMs: 180_000 });
-  assert.deepEqual(seen[1].opts, { stdin: 'p', timeoutMs: 420_000 });
+  assert.equal(seen[0].opts.timeoutMs, 180_000);
+  assert.equal(seen[1].opts.timeoutMs, 420_000);
+  assert.match(seen[0].opts.stdin, /^p\n\n【引擎能力】/);
+  assert.match(seen[1].opts.stdin, /^p\n\n【引擎能力】/);
   assert.deepEqual(seen[0].args.slice(0, 7), ['exec', '-C', 'C:/repo', '-s', 'read-only', '--color', 'never']);
   assert.ok(seen[0].args.includes('--ephemeral'));
   assert.deepEqual(seen[0].args.slice(-5), ['-m', 'gpt-5.6-luna', '-c', 'model_reasoning_effort=low', '-']);
@@ -310,7 +314,7 @@ test('buildPrompt carries the local search clues and asks the model not to roam'
   assert.match(prompt, /【本地检索线索】/);
   assert.match(prompt, /Assets\/Config\/Reward\.cs/);
   assert.match(prompt, /reward_1001/);
-  assert.match(prompt, /不要遍历整个仓库/);
+  assert.match(prompt, /不要无目的遍历/);
 });
 
 test('buildPrompt says so when the search found nothing', async () => {
@@ -418,8 +422,8 @@ test('a chat answer that is really a tool call is retried once', async () => {
   // The retry suffix restates the section count, so it must have moved to 五段
   // with the contract: otherwise every retry tells the model to drop 【复现】,
   // and the TAPD ticket's 操作步骤 comes from that section.
-  assert.equal(prompts[0], 'p', 'the first attempt gets the prompt untouched');
-  assert.match(prompts[1], /^p\n\n【再次强调】/, 'the retry appends the reminder to the same prompt');
+  assert.match(prompts[0], /^p\n\n【引擎能力】/, 'the chat prompt carries its engine note');
+  assert.match(prompts[1], /^p\n\n【引擎能力】[\s\S]*【再次强调】/, 'the retry appends the reminder to the same prompt');
   assert.match(prompts[1], /只输出上面要求的五段中文纯文本/);
   assert.doesNotMatch(prompts[1], /四段/, 'the retry reminder still asks for four sections');
 });
@@ -824,4 +828,71 @@ test('adaptive keeps the old champion when only the last-resort engine succeeds'
   assert.equal(res.engine, 'codex-deep');
   assert.equal(res.history.champion, 'deepseek');
   assert.equal(res.history.lastMs['codex-fast'], 90_000);
+});
+
+test('the base prompt leaves tool capability to the engine', () => {
+  const p = buildPrompt({ question: 'q' });
+  assert.doesNotMatch(p, /你没有可调用的工具/);
+  assert.doesNotMatch(p, /只读的仓库检索与读取工具/);
+});
+
+test('the codex engine is told it may use read-only tools', async () => {
+  let stdin;
+  const run = async (cmd, args, opts) => {
+    stdin = opts.stdin;
+    return { code: 0, stdout: 'ok', stderr: '' };
+  };
+  await runAnalysis({
+    prompt: 'q',
+    repoDir: '/r',
+    run,
+    attempts: [{ label: 'codex', command: 'codex', timeoutSec: 1 }],
+  });
+  assert.match(stdin, /只读的仓库检索与读取工具/);
+  assert.doesNotMatch(stdin, /你没有可调用的工具/);
+});
+
+test('the chat engine still gets the no-tools instruction', async () => {
+  let seen;
+  const chat = async (request) => {
+    seen = request;
+    return { text: 'ok' };
+  };
+  await runAnalysis({
+    prompt: 'q',
+    repoDir: '/r',
+    run: async () => ({ code: 0, stdout: '', stderr: '' }),
+    chat,
+    attempts: [{ label: 'deepseek', kind: 'chat', model: 'm', timeoutSec: 1 }],
+  });
+  assert.match(seen.prompt, /你没有可调用的工具/);
+  assert.doesNotMatch(seen.prompt, /只读的仓库检索与读取工具/);
+});
+
+test('a failed citation check moves to the next engine', async () => {
+  let calls = 0;
+  const run = async () => {
+    calls += 1;
+    return {
+      code: 0,
+      stdout: calls === 1
+        ? '【结论】代码缺陷：x\n【定位】Assets/Missing.cs:9'
+        : '【结论】配置缺失：y\n【定位】Assets/A.cs:1',
+      stderr: '',
+    };
+  };
+  const verify = (text) => (text.includes('Missing')
+    ? { ok: false, reason: '定位文件不存在' }
+    : { ok: true });
+
+  const result = await runAnalysis({
+    prompt: 'p',
+    repoDir: '/r',
+    run,
+    verify,
+    attempts: [{ label: 'first', timeoutSec: 1 }, { label: 'second', timeoutSec: 1 }],
+  });
+
+  assert.equal(calls, 2);
+  assert.equal(result.engine, 'second');
 });

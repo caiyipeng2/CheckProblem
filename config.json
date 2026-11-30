@@ -100,12 +100,19 @@
         "command": "codex",
         "timeoutSec": 600
       }
-    ]
+    ],
+    "qoderBridge": {
+      "enabled": true,
+      "workspaceId": "31e6dc31-5c9e-4146-b220-6eb96b278c03",
+      "timeoutSec": 2700,
+      "pollMs": 5000
+    }
   },
   "dryRun": false,
   "intake": {
     "eventChats": [
-      "oc_36fa4cf1bb26ecd698dc2e5db569b5d5"
+      "oc_36fa4cf1bb26ecd698dc2e5db569b5d5",
+      "oc_43b1b6d76577ab084f4023e613e67bdc"
     ]
   },
   "m1": {

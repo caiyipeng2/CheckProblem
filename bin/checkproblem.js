@@ -12,6 +12,7 @@ import { createLark, LarkError } from '../src/lark.js';
 import { loadState, saveState } from '../src/state.js';
 import { syncRepo } from '../src/repo.js';
 import { runAnalysis } from '../src/analyze.js';
+import { requestQoderAnalysis } from '../src/qoder-bridge.js';
 import { createEngine } from '../src/index.js';
 import { run } from '../src/runner.js';
 import { collectEvidence } from '../src/search.js';
@@ -32,6 +33,7 @@ import { createRequirementRequests } from '../src/requirement-requests.js';
 import { createM1Runtime } from '../src/m1-wiring.js';
 import { startMessageEvents } from '../src/message-events.js';
 import { createAuthAlert, isAuthMissing } from '../src/auth-alert.js';
+import { verifyAnswerCitations } from '../src/citations.js';
 import { createEventDeduper, isIntakeEvent, normalizeEvent } from '../src/event-intake.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -191,6 +193,7 @@ if (m1Enabled) {
 const selectedRepo = (selection) => config.projects
   ? selectProject(config, selection?.id, selection?.branch)
   : config.repo;
+const qoderBridge = config.analyze?.qoderBridge;
 
 const engine = createEngine({
   config,
@@ -204,8 +207,19 @@ const engine = createEngine({
     ? syncSelectedProject({ repo: selectedRepo(selection), run, log })
     : syncRepo({ ...config.repo, run, log }),
   retrieve: (question, selection) => collectEvidence({ question, repoDir: selectedRepo(selection).dir, run, log }),
-  runAnalysis: (prompt, selection, options) =>
-    runAnalysis({
+  runAnalysis: (prompt, selection, options) => {
+    if (qoderBridge?.enabled === true) {
+      return requestQoderAnalysis({
+        root: config.root,
+        prompt,
+        images: options?.images,
+        workspaceId: qoderBridge.workspaceId,
+        timeoutSec: qoderBridge.timeoutSec,
+        pollMs: qoderBridge.pollMs,
+        log,
+      });
+    }
+    return runAnalysis({
       prompt,
       repoDir: selectedRepo(selection).dir,
       attempts: config.analyze.attempts,
@@ -214,6 +228,7 @@ const engine = createEngine({
       strategy: config.analyze.strategy,
       history: options?.history,
       images: options?.images,
+      verify: (text) => verifyAnswerCitations(text, selectedRepo(selection).dir),
       chat: ({ prompt, attempt, images, signal }) =>
         askChat({
           prompt,
@@ -224,7 +239,8 @@ const engine = createEngine({
           apiKey: resolveApiKey({ apiKeyEnv: attempt.apiKeyEnv, apiKeyFile: attempt.apiKeyFile }),
           timeoutMs: attempt.timeoutSec * 1000,
         }),
-    }),
+    });
+  },
   tapd,
   slot: workSlot,
   requirements,

@@ -1455,3 +1455,19 @@ test('an event card start runs the analysis and finishes in its own chat', async
   assert.equal(report.status, 'completed');
   assert.match(JSON.stringify(h.cards.at(-1).card), /分析结果/);
 });
+
+test('off-hours start is refused with a notice and closes the card', async () => {
+  const h = harness({
+    engine: { startGate: () => ({ reason: 'off-hours', notice: '非工作时段，请上班后重新发起。' }) },
+  });
+  await h.engine.tick();
+  h.engine.enqueueCardAction(h.event('start'));
+  await h.engine.tick();
+  await h.engine.whenIdle();
+
+  assert.equal(h.calls.length, 0, 'a refused start must not sync or analyse');
+  assert.equal(h.state.job, null, 'the refused request is closed, not left awaiting');
+  assert.match(h.replies.at(-1).text, /上班后重新发起/);
+  const lastCard = JSON.stringify(h.updates.at(-1)?.card ?? {});
+  assert.match(lastCard, /非工作时段/, 'the card names the off-hours state');
+});

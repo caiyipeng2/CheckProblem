@@ -12,7 +12,8 @@ import { createLark, LarkError } from '../src/lark.js';
 import { loadState, saveState } from '../src/state.js';
 import { syncRepo } from '../src/repo.js';
 import { runAnalysis } from '../src/analyze.js';
-import { requestQoderAnalysis } from '../src/qoder-bridge.js';
+import { requestQoderAnalysis, bridgeAllowed } from '../src/qoder-bridge.js';
+import { OFF_HOURS_NOTICE } from '../src/reply.js';
 import { createEngine } from '../src/index.js';
 import { run } from '../src/runner.js';
 import { collectEvidence } from '../src/search.js';
@@ -194,6 +195,18 @@ const selectedRepo = (selection) => config.projects
   ? selectProject(config, selection?.id, selection?.branch)
   : config.repo;
 const qoderBridge = config.analyze?.qoderBridge;
+// Outside the configured window the Qoder Desktop worker is not polling, so a
+// start would sit in the queue until the 45-minute bridge timeout. Refuse it
+// visibly instead; the force file is the only override.
+const bridgeGate = () => {
+  if (qoderBridge?.enabled !== true) return null;
+  const open = bridgeAllowed({
+    root: config.root,
+    officeHours: qoderBridge.officeHours,
+    forceFile: qoderBridge.forceFile,
+  });
+  return open ? null : { reason: 'off-hours', notice: OFF_HOURS_NOTICE };
+};
 
 const engine = createEngine({
   config,
@@ -243,6 +256,7 @@ const engine = createEngine({
   },
   tapd,
   slot: workSlot,
+  startGate: bridgeGate,
   requirements,
   m1,
 });

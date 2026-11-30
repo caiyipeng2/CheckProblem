@@ -328,6 +328,12 @@ TAPD 没有幂等键，网络超时或 5xx 之后无法判断单子是否已建�
 
 进程重启时，`submitting` 状态但批次里没有任何已发项的请求会被释放回 `needs_review`（`BATCH_NOT_STARTED`），可重新提交；其余中断的读取/分析会记为 `READ_INTERRUPTED`/`ANALYZE_INTERRUPTED`，原因会显示在审核卡上。
 
+### 非工作时段与强制启用（Qoder 桥接）
+
+故障分析走 `analyze.qoderBridge`。非工作时段（默认每天 10:00–21:00 之外，可用 `officeHours` 调整）点击「开始查询」不会启动分析：卡片直接关闭为「非工作时段」并提示上班后重新发起，避免请求排到 45 分钟桥接超时。Qoder 桥接 worker 也只在该时段每分钟轮询，其余时间 22:00 / 04:00 各跑一次连接检查。
+
+临时在非工作时段强制启用：创建 `state/qoder-bridge.force`，并把「蔡龙 Qoder 桥接」任务（`9a22f926-…`）的 schedule 临时改为 `* * * * *`（每分钟）；用完后删除该文件并恢复 `* 10-20 * * *`。服务端每次「开始查询」都会读取该文件，不需要重启。
+
 ### 停止与重启自测实例
 
 自测实例只认命令行里带 `--config state/card-test/config.json` 的那个进程：

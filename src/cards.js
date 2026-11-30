@@ -6,6 +6,7 @@ const row = (columns) => ({ tag: 'column_set', flex_mode: 'none', horizontal_spa
 const LABELS = {
   awaiting: '待确认', running: '查询中', completed: '查询完成',
   cancelled: '已取消', expired: '已超时', failed: '查询失败', interrupted: '查询中断',
+  offhours: '非工作时段',
 };
 
 export function buildBranchOptions(job) {
@@ -63,7 +64,9 @@ export function buildQueryCard({ job, projects, tapd = null }) {
         ? '查询完成，分析结果与提单入口见下方完成卡。'
         : job.status === 'completed'
           ? '查询完成，分析已发回群里；如需继续排查请发新消息。'
-          : '此请求已关闭，请通过新消息发起下一次查询。');
+          : job.status === 'offhours'
+            ? '非工作时段未启动，请上班后重新发起。'
+            : '此请求已关闭，请通过新消息发起下一次查询。');
   // Provenance already starts with the project name on engine-built reports.
   const provenanceLine = job.provenance
     ? (selectedProject?.name && String(job.provenance).startsWith(selectedProject.name)

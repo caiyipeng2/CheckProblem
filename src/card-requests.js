@@ -73,9 +73,9 @@ export function createCardRequests({
     return snapshot;
   }
 
-  async function finish(job, status) {
+  async function finish(job, status, note = '') {
     if (!job.card) return;
-    let closed = { ...job, status, note: '', branches: job.branch ? [job.branch] : [], branchPage: 0 };
+    let closed = { ...job, status, note, branches: job.branch ? [job.branch] : [], branchPage: 0 };
     // A completed job becomes the stored report object itself, so the card we
     // are about to PATCH and the report a later press finds are the same thing.
     if (status === 'completed') closed = rememberReport(closed);

@@ -6,11 +6,29 @@
 // is bounded; the request/result pair is removed once it is read.
 
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 
 const DEFAULT_TIMEOUT_SEC = 2700;
 const DEFAULT_POLL_MS = 5000;
+
+// The Qoder Desktop worker only runs during office hours; outside them the
+// service must refuse the query instead of starting a run nobody will pick up.
+export function officeHoursOpen({ now = new Date(), startHour = 10, endHour = 21, timeZone = 'Asia/Shanghai' } = {}) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone, hour: 'numeric', hourCycle: 'h23',
+  }).formatToParts(now);
+  const hour = Number(parts.find((part) => part.type === 'hour')?.value);
+  return Number.isFinite(hour) && hour >= startHour && hour < endHour;
+}
+
+export function bridgeAllowed({ root, now = new Date(), officeHours = {}, forceFile = 'state/qoder-bridge.force' } = {}) {
+  if (typeof forceFile === 'string' && forceFile !== '') {
+    const path = isAbsolute(forceFile) ? forceFile : join(root, forceFile);
+    if (existsSync(path)) return true;
+  }
+  return officeHoursOpen({ now, ...(officeHours ?? {}) });
+}
 
 function writeJson(path, value) {
   const tmp = `${path}.${process.pid}.tmp`;

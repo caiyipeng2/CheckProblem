@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { requestQoderAnalysis } from '../src/qoder-bridge.js';
+import { requestQoderAnalysis, officeHoursOpen, bridgeAllowed } from '../src/qoder-bridge.js';
 
 function root(t) {
   const dir = mkdtempSync(join(tmpdir(), 'qoder-bridge-'));
@@ -103,4 +103,28 @@ test('qoder bridge times out and removes the request', async (t) => {
     /超时/,
   );
   assert.deepEqual(readdirSync(join(dir, 'state', 'qoder-requests')), []);
+});
+
+test('office hours cover 10:00 through 20:59 in Shanghai', () => {
+  const at = (iso) => officeHoursOpen({ now: new Date(iso) });
+  assert.equal(at('2026-11-30T09:59:00+08:00'), false);
+  assert.equal(at('2026-11-30T10:00:00+08:00'), true);
+  assert.equal(at('2026-11-30T20:59:00+08:00'), true);
+  assert.equal(at('2026-11-30T21:00:00+08:00'), false);
+  assert.equal(at('2026-11-30T02:00:00Z'), true, 'UTC 02:00 is 10:00 in Shanghai');
+});
+
+test('office hours honour a configured window', () => {
+  const now = new Date('2026-11-30T08:30:00+08:00');
+  assert.equal(officeHoursOpen({ now }), false);
+  assert.equal(officeHoursOpen({ now, startHour: 8, endHour: 12 }), true);
+});
+
+test('the force file overrides the office-hours window', (t) => {
+  const dir = root(t);
+  const now = new Date('2026-11-30T23:00:00+08:00');
+  assert.equal(bridgeAllowed({ root: dir, now }), false);
+  mkdirSync(join(dir, 'state'), { recursive: true });
+  writeFileSync(join(dir, 'state', 'qoder-bridge.force'), '', 'utf8');
+  assert.equal(bridgeAllowed({ root: dir, now }), true);
 });

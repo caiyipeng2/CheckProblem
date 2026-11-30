@@ -105,7 +105,13 @@
       "enabled": true,
       "workspaceId": "31e6dc31-5c9e-4146-b220-6eb96b278c03",
       "timeoutSec": 2700,
-      "pollMs": 5000
+      "pollMs": 5000,
+      "officeHours": {
+        "startHour": 10,
+        "endHour": 21,
+        "timeZone": "Asia/Shanghai"
+      },
+      "forceFile": "state/qoder-bridge.force"
     }
   },
   "dryRun": false,

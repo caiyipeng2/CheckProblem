@@ -8,6 +8,9 @@ export const BUSY_NOTICE = '已有查询待确认，请先确认或取消。';
 // Another heavy operation (bug query or 需求拆分) owns the work slot. The press
 // is deliberately not queued, so the operator may retry once it finishes.
 export const WORK_BUSY_NOTICE = '正在处理其他重操作，本次查询未开始，请稍后重试。';
+// The Qoder bridge only runs during office hours; outside them the query is
+// refused outright instead of queued, so the card never claims a hidden run.
+export const OFF_HOURS_NOTICE = '非工作时段（每天 10:00–21:00 之外）暂不启动分析，本次查询未开始。请上班后重新发起；管理员可在 Qoder 当前会话强制启用。';
 
 // Single source of the provenance footer, so formatResult and clipForReply
 // cannot drift apart on its wording. `provenance` is what was analysed, e.g.

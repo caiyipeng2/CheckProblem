@@ -14,7 +14,7 @@ import { extractPlainText, extractImageKeys, hasTrigger, classifyConfirmation, i
 import { markSeen } from './state.js';
 import { buildPrompt } from './analyze.js';
 import {
-  CONFIRM_PROMPT, TIMEOUT_NOTICE, CANCELLED_NOTICE, BUSY_NOTICE, WORK_BUSY_NOTICE, clipForReply,
+  CONFIRM_PROMPT, TIMEOUT_NOTICE, CANCELLED_NOTICE, BUSY_NOTICE, WORK_BUSY_NOTICE, OFF_HOURS_NOTICE, clipForReply,
 } from './reply.js';
 import { createCardRequests } from './card-requests.js';
 import { buildIntentCard, buildIntentHelpCard, buildIntentResolvedCard } from './intent-card.js';
@@ -53,7 +53,7 @@ function contextLine(msg) {
 
 export function createEngine({
   config, lark, syncRepo, runAnalysis, state, clock, log, saveState, retrieve, listBranches,
-  tapd = null, slot = null, requirements = null, m1 = null,
+  tapd = null, slot = null, requirements = null, m1 = null, startGate = () => null,
 }) {
   // One heavy-work slot for the whole process: 故障排查 and 需求拆分 share it, so
   // the entry point creates it once and hands the very same object to both.
@@ -64,7 +64,7 @@ export function createEngine({
   let startReady = false;
   const cards = config.projects ? createCardRequests({
     config, state, lark, listBranches, clock, saveState, log, runJob, tapd,
-    slot: workSlot, canStart: () => startReady,
+    slot: workSlot, canStart: () => startReady, startGate,
   }) : null;
 
   // Event-driven groups keep their own job inside state.jobs. The primary poll
@@ -110,6 +110,7 @@ export function createEngine({
         tapd,
         slot: workSlot,
         canStart: () => startReady,
+        startGate,
         chatId,
       }));
     }
@@ -526,6 +527,18 @@ export function createEngine({
 
   async function runJob(msg, repo, job = state.job, cardApi = cards) {
     const triggerMessageId = job.triggerMessageId;
+    // The start press is the last point where refusing costs nothing: the card
+    // has not been flipped to 查询中, the repo is untouched and the slot is
+    // released as soon as this returns. Off-hours queries must say so instead
+    // of starting a run the Qoder worker will not pick up.
+    const blocked = startGate?.();
+    if (blocked) {
+      const noticeText = blocked.notice ?? OFF_HOURS_NOTICE;
+      log?.info?.(`analysis blocked for ${triggerMessageId}: ${blocked.reason ?? 'off-hours'}`);
+      await notice(triggerMessageId, noticeText);
+      await cardApi?.finish(job, 'offhours', noticeText);
+      return;
+    }
     const imagesDir = imageDirFor(config.paths.imagesDir, triggerMessageId);
     job.status = 'running';
     saveState(state);

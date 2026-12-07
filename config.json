@@ -109,7 +109,8 @@
       "officeHours": {
         "startHour": 10,
         "endHour": 21,
-        "timeZone": "Asia/Shanghai"
+        "timeZone": "Asia/Shanghai",
+        "weekdays": [1, 2, 3, 4, 5]
       },
       "forceFile": "state/qoder-bridge.force"
     }

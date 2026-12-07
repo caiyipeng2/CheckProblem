@@ -114,6 +114,15 @@ test('office hours cover 10:00 through 20:59 in Shanghai', () => {
   assert.equal(at('2026-11-30T02:00:00Z'), true, 'UTC 02:00 is 10:00 in Shanghai');
 });
 
+test('weekends are outside office hours unless configured otherwise', () => {
+  const at = (iso, extra = {}) => officeHoursOpen({ now: new Date(iso), ...extra });
+  assert.equal(at('2026-11-28T12:00:00+08:00'), false, 'Saturday');
+  assert.equal(at('2026-11-29T12:00:00+08:00'), false, 'Sunday');
+  assert.equal(at('2026-11-30T12:00:00+08:00'), true, 'Monday');
+  assert.equal(at('2026-11-28T12:00:00+08:00', { weekdays: [1, 2, 3, 4, 5, 6] }), true,
+    'a six-day week opens Saturday');
+});
+
 test('office hours honour a configured window', () => {
   const now = new Date('2026-11-30T08:30:00+08:00');
   assert.equal(officeHoursOpen({ now }), false);
@@ -122,7 +131,7 @@ test('office hours honour a configured window', () => {
 
 test('the force file overrides the office-hours window', (t) => {
   const dir = root(t);
-  const now = new Date('2026-11-30T23:00:00+08:00');
+  const now = new Date('2026-11-29T12:00:00+08:00');
   assert.equal(bridgeAllowed({ root: dir, now }), false);
   mkdirSync(join(dir, 'state'), { recursive: true });
   writeFileSync(join(dir, 'state', 'qoder-bridge.force'), '', 'utf8');

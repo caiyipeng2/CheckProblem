@@ -14,12 +14,21 @@ const DEFAULT_POLL_MS = 5000;
 
 // The Qoder Desktop worker only runs during office hours; outside them the
 // service must refuse the query instead of starting a run nobody will pick up.
-export function officeHoursOpen({ now = new Date(), startHour = 10, endHour = 21, timeZone = 'Asia/Shanghai' } = {}) {
+// Weekdays use ISO numbers (Mon=1 … Sun=7), evaluated in the configured zone.
+const WEEKDAY_INDEX = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 };
+
+export function officeHoursOpen({
+  now = new Date(), startHour = 10, endHour = 21, timeZone = 'Asia/Shanghai',
+  weekdays = [1, 2, 3, 4, 5],
+} = {}) {
   const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone, hour: 'numeric', hourCycle: 'h23',
+    timeZone, hour: 'numeric', hourCycle: 'h23', weekday: 'short',
   }).formatToParts(now);
   const hour = Number(parts.find((part) => part.type === 'hour')?.value);
-  return Number.isFinite(hour) && hour >= startHour && hour < endHour;
+  const weekday = WEEKDAY_INDEX[parts.find((part) => part.type === 'weekday')?.value];
+  const days = Array.isArray(weekdays) && weekdays.length > 0 ? weekdays : [1, 2, 3, 4, 5];
+  return Number.isFinite(hour) && Number.isFinite(weekday)
+    && days.includes(weekday) && hour >= startHour && hour < endHour;
 }
 
 export function bridgeAllowed({ root, now = new Date(), officeHours = {}, forceFile = 'state/qoder-bridge.force' } = {}) {

@@ -12,19 +12,29 @@
       "id": "weapon",
       "name": "武器店（Idle_Outpost）",
       "url": "https://codeup.aliyun.com/5f2b9f02df9df74e36afc9ad/Idle_Outpost.git",
-      "branch": "master"
+      "branch": "master",
+      "qoderWorkspaceId": "31e6dc31-5c9e-4146-b220-6eb96b278c03"
     },
     {
       "id": "digit",
       "name": "数字门（DigitDoor）",
       "url": "https://codeup.aliyun.com/5f2b9f02df9df74e36afc9ad/DigitDoor.git",
-      "branch": "develop"
+      "branch": "develop",
+      "qoderWorkspaceId": "c8adbd9d-db92-4c1e-954e-504847636d49"
     },
     {
       "id": "gear",
       "name": "齿轮（Idle_Gear_Defence）",
       "url": "https://codeup.aliyun.com/5f2b9f02df9df74e36afc9ad/Idle_Gear_Defence.git",
-      "branch": "develop"
+      "branch": "develop",
+      "qoderWorkspaceId": "a0ce3e66-d8a3-4448-8a86-4a0fa10e8af9"
+    },
+    {
+      "id": "weapon2",
+      "name": "原始人（WeaponTwo）",
+      "url": "https://codeup.aliyun.com/5f2b9f02df9df74e36afc9ad/AllGames/Idle_Survival_Civilization/Idle_Survival_Civilization.git",
+      "branch": "Good-Review",
+      "qoderWorkspaceId": "fdb46b15-b4e2-4156-95be-2a4140a05033"
     }
   ],
   "tapd": {
@@ -63,6 +73,18 @@
           "te": "刘学;",
           "currentOwner": "周俊;",
           "cc": "彭佩;",
+          "severity": "normal",
+          "priority": "medium",
+          "frequency": "必现"
+        }
+      },
+      "weapon2": {
+        "workspaceId": "41963983",
+        "fields": {
+          "versionReport": "每周迭代版本",
+          "te": "蔡逸鹏;",
+          "currentOwner": "小鱼;",
+          "cc": "南柯;",
           "severity": "normal",
           "priority": "medium",
           "frequency": "必现"

@@ -120,6 +120,22 @@ test('loadConfig rejects invalid project configuration rather than exposing raw 
   }
 });
 
+test('loadConfig preserves a per-project Qoder workspace id and rejects malformed values', (t) => {
+  const qoderWorkspaceId = 'fdb46b15-b4e2-4156-95be-2a4140a05033';
+  const { file } = projectConfig(t, {
+    projects: [{ ...configuredProjects[0], qoderWorkspaceId }],
+  });
+  const config = loadConfig(file);
+  assert.equal(config.projects[0].qoderWorkspaceId, qoderWorkspaceId);
+
+  for (const bad of ['', ' ', 'has space', 12]) {
+    const { file: badFile } = projectConfig(t, {
+      projects: [{ ...configuredProjects[0], qoderWorkspaceId: bad }],
+    });
+    assert.throws(() => loadConfig(badFile), /qoderWorkspaceId/);
+  }
+});
+
 test('the screenshot cache stays inside the lark-cli write allowlist', async () => {
   const { defaultImagesDir } = await import('../src/config.js');
   assert.equal(

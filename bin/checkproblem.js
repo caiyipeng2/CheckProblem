@@ -221,12 +221,13 @@ const engine = createEngine({
     : syncRepo({ ...config.repo, run, log }),
   retrieve: (question, selection) => collectEvidence({ question, repoDir: selectedRepo(selection).dir, run, log }),
   runAnalysis: (prompt, selection, options) => {
+    const selected = selectedRepo(selection);
     if (qoderBridge?.enabled === true) {
       return requestQoderAnalysis({
         root: config.root,
         prompt,
         images: options?.images,
-        workspaceId: qoderBridge.workspaceId,
+        workspaceId: selected.qoderWorkspaceId ?? qoderBridge.workspaceId,
         timeoutSec: qoderBridge.timeoutSec,
         pollMs: qoderBridge.pollMs,
         log,
@@ -234,14 +235,14 @@ const engine = createEngine({
     }
     return runAnalysis({
       prompt,
-      repoDir: selectedRepo(selection).dir,
+      repoDir: selected.dir,
       attempts: config.analyze.attempts,
       run,
       log,
       strategy: config.analyze.strategy,
       history: options?.history,
       images: options?.images,
-      verify: (text) => verifyAnswerCitations(text, selectedRepo(selection).dir),
+      verify: (text) => verifyAnswerCitations(text, selected.dir),
       chat: ({ prompt, attempt, images, signal }) =>
         askChat({
           prompt,

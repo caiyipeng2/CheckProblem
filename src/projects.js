@@ -40,7 +40,7 @@ export function normalizeProjects(rawProjects, root) {
     if (!project || typeof project !== 'object' || Array.isArray(project)) {
       throw new Error('config: project must be an object');
     }
-    const { id, name, url, branch = 'master' } = project;
+    const { id, name, url, branch = 'master', qoderWorkspaceId } = project;
     if (typeof id !== 'string' || !/^[a-z][a-z0-9-]{0,39}$/.test(id) || /[^a-z0-9-]/.test(id)
         || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(id)) {
       throw new Error('config: project id is invalid or a reserved Windows directory name');
@@ -53,10 +53,16 @@ export function normalizeProjects(rawProjects, root) {
     if (Object.hasOwn(project, 'dir') || Object.hasOwn(project, 'mode')) {
       throw new Error('config: project dir/mode are service-derived, not configurable');
     }
+    if (qoderWorkspaceId !== undefined
+        && (typeof qoderWorkspaceId !== 'string' || qoderWorkspaceId.trim() === ''
+            || qoderWorkspaceId.length > 200 || /[^A-Za-z0-9-]/.test(qoderWorkspaceId))) {
+      throw new Error('config: project qoderWorkspaceId is invalid');
+    }
     const normalized = {
       id, name, url: validateUrl(url), branch: validateBranch(branch),
       dir: join(resolve(root), 'repo', 'cards', id), mode: 'clone',
     };
+    if (qoderWorkspaceId !== undefined) normalized.qoderWorkspaceId = qoderWorkspaceId;
     serviceProjects.set(normalized, { ...normalized });
     return normalized;
   });
@@ -64,7 +70,7 @@ export function normalizeProjects(rawProjects, root) {
 
 function assertServiceProject(repo) {
   const trusted = serviceProjects.get(repo);
-  if (!trusted || ['id', 'name', 'url', 'dir', 'mode', 'branch'].some((key) => repo[key] !== trusted[key])) {
+  if (!trusted || ['id', 'name', 'url', 'dir', 'mode', 'branch', 'qoderWorkspaceId'].some((key) => repo[key] !== trusted[key])) {
     throw new Error('project must be an unmodified normalized/selected service clone');
   }
   // Paths come from trusted config roots, but still cross the shell boundary.

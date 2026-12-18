@@ -231,8 +231,21 @@ export function createCardRequests({
       // A `submitting` report is deliberately let through: submitTapd refuses
       // it by status, so the queued press cannot file a second ticket. Only a
       // finished report is refused here, because its card no longer has a button.
-      if (report.tapd?.status === 'done') return false;
+      if (report.tapd?.status === 'done' || report.ignored) return false;
       queue.push({ action: 'tapd', requestId: action.requestId, revision: action.revision, operatorId: cardEvent.operator_id });
+      schedule(action.action);
+      return true;
+    }
+
+    if (action.action === 'ignore') {
+      if (cardEvent.action_tag !== 'button') return false;
+      const report = (state.reports ?? []).find((item) => item.requestId === action.requestId);
+      if (!report || report.status !== 'completed') return false;
+      if (cardEvent.chat_id !== (report.chatId ?? boundChatId)) return false;
+      if (cardEvent.message_id !== report.promptMessageId) return false;
+      if (action.revision !== report.revision) return false;
+      if (report.ignored || report.tapd?.status === 'done' || report.tapd?.status === 'submitting') return false;
+      queue.push({ action: 'ignore', requestId: action.requestId, revision: action.revision, operatorId: cardEvent.operator_id });
       schedule(action.action);
       return true;
     }
@@ -308,12 +321,25 @@ export function createCardRequests({
     }
   }
 
+  async function ignoreReport(event) {
+    const report = (state.reports ?? []).find((item) => item.requestId === event.requestId);
+    if (!report) return;
+    if (report.revision !== event.revision || report.ignored || report.tapd?.status === 'done' || report.tapd?.status === 'submitting') return;
+    // Consume the revision before anything else: a stale TAPD press on the same
+    // card can no longer file a ticket after the report is dismissed.
+    report.revision += 1;
+    report.ignored = { at: clock(), by: event.operatorId };
+    log?.info?.(`report marked not-bug for ${report.triggerMessageId}`);
+    saveState(state);
+    await publishCard(report);
+  }
+
   async function submitTapd(event) {
     const report = (state.reports ?? []).find((item) => item.requestId === event.requestId);
     if (!report) return;
     const entry = entryFor(report.projectId);
     if (!entry) return;
-    if (report.revision !== event.revision || report.tapd?.status === 'done' || report.tapd?.status === 'submitting') return;
+    if (report.revision !== event.revision || report.ignored || report.tapd?.status === 'done' || report.tapd?.status === 'submitting') return;
 
     // Book the press before the network call: a second click on the old card
     // revision is now rejected, and a crash mid-request leaves `submitting`
@@ -365,6 +391,10 @@ export function createCardRequests({
       const event = queue.shift();
       if (event.action === 'tapd') {
         await submitTapd(event);
+        continue;
+      }
+      if (event.action === 'ignore') {
+        await ignoreReport(event);
         continue;
       }
       const job = state.job;

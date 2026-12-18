@@ -74,7 +74,8 @@ export function buildQueryCard({ job, projects, tapd = null }) {
       : `\n${selectedProject?.name ?? ''} · ${job.provenance}`)
     : '';
   const submitted = job.tapd?.status === 'done' ? job.tapd : null;
-  const showTapd = Boolean(tapd) && job.status === 'completed' && !superseded && !submitted;
+  const ignored = Boolean(job.ignored);
+  const showTapd = Boolean(tapd) && job.status === 'completed' && !superseded && !submitted && !ignored;
   const tapdRow = showTapd ? row([column([{
     tag: 'button',
     name: 'tapd',
@@ -86,6 +87,17 @@ export function buildQueryCard({ job, projects, tapd = null }) {
     disabled: job.tapd?.status === 'submitting',
     behaviors: callback('tapd'),
   }])]) : null;
+  const showIgnore = job.status === 'completed' && !superseded && !submitted && !ignored;
+  const ignoreRow = showIgnore ? row([column([{
+    tag: 'button',
+    name: 'ignore',
+    text: plain('非bug，可忽略'),
+    type: 'default',
+    width: 'fill',
+    disabled: job.tapd?.status === 'submitting',
+    behaviors: callback('ignore'),
+  }])]) : null;
+  const ignoredNote = ignored ? text('已标记为非bug，可忽略；查询流程已结束。') : null;
   // A press is booked before the request goes out, so `submitting` also covers
   // "the process died mid-request": the note tells the operator to look at TAPD
   // rather than trust the card. A `failed` note says the same thing for a
@@ -137,7 +149,9 @@ export function buildQueryCard({ job, projects, tapd = null }) {
           }]),
         ]),
         ...(tapdRow ? [tapdRow] : []),
+        ...(ignoreRow ? [ignoreRow] : []),
         ...(submitted ? [{ tag: 'markdown', content: `已提单：[TAPD ${submitted.bugId}](${submitted.url})` }] : []),
+        ...(ignoredNote ? [ignoredNote] : []),
         ...(tapdNote ? [tapdNote] : []),
       ],
     },
@@ -155,7 +169,8 @@ export function buildResultCard({ job, projects, tapd = null } = {}) {
   }];
   const selectedProject = projects.find((item) => item.id === job.projectId);
   const submitted = job.tapd?.status === 'done' ? job.tapd : null;
-  const showTapd = Boolean(tapd) && !submitted;
+  const ignored = Boolean(job.ignored);
+  const showTapd = Boolean(tapd) && !submitted && !ignored;
   const tapdRow = showTapd ? row([column([{
     tag: 'button',
     name: 'tapd',
@@ -167,6 +182,17 @@ export function buildResultCard({ job, projects, tapd = null } = {}) {
     disabled: job.tapd?.status === 'submitting',
     behaviors: callback('tapd'),
   }])]) : null;
+  const showIgnore = !submitted && !ignored;
+  const ignoreRow = showIgnore ? row([column([{
+    tag: 'button',
+    name: 'ignore',
+    text: plain('非bug，可忽略'),
+    type: 'default',
+    width: 'fill',
+    disabled: job.tapd?.status === 'submitting',
+    behaviors: callback('ignore'),
+  }])]) : null;
+  const ignoredNote = ignored ? text('已标记为非bug，可忽略；查询流程已结束。') : null;
   const tapdNote = job.tapd?.status === 'failed'
     ? job.tapd.unsent === true
       ? text(`未提交：${String(job.tapd.error).slice(0, 200)}（没有向 TAPD 发出请求，可直接重试）`)
@@ -188,7 +214,9 @@ export function buildResultCard({ job, projects, tapd = null } = {}) {
       text(resultText),
       ...(clipped ? [text('（结果过长，已完成截断；完整内容见日志与归档文件）')] : []),
       ...(tapdRow ? [tapdRow] : []),
+      ...(ignoreRow ? [ignoreRow] : []),
       ...(submitted ? [{ tag: 'markdown', content: `已提单：[TAPD ${submitted.bugId}](${submitted.url})` }] : []),
+      ...(ignoredNote ? [ignoredNote] : []),
       ...(tapdNote ? [tapdNote] : []),
     ];
     return {
@@ -197,11 +225,11 @@ export function buildResultCard({ job, projects, tapd = null } = {}) {
         update_multi: true,
         enable_forward: false,
         width_mode: 'default',
-        summary: { content: '蔡龙问题查询 · 查询完成' },
+        summary: { content: `蔡龙问题查询 · ${ignored ? '非bug，已忽略' : '查询完成'}` },
       },
       header: {
         title: plain('蔡龙问题查询'), template: 'blue',
-        subtitle: plain('查询完成'), icon: { tag: 'standard_icon', token: 'file-form_colorful' },
+        subtitle: plain(ignored ? '非bug，已忽略' : '查询完成'), icon: { tag: 'standard_icon', token: 'file-form_colorful' },
       },
       body: { direction: 'vertical', padding: '12px', vertical_spacing: '12px', elements },
     };

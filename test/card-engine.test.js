@@ -1471,3 +1471,33 @@ test('off-hours start is refused with a notice and closes the card', async () =>
   const lastCard = JSON.stringify(h.updates.at(-1)?.card ?? {});
   assert.match(lastCard, /非工作时段/, 'the card names the off-hours state');
 });
+
+test('marking a report as not-a-bug ends the flow and removes the TAPD action', async () => {
+  const created = [];
+  const h = submittedHarness({
+    tapdClient: { createBug: async () => { created.push(1); return { bugId: '1', url: 'u' }; } },
+  });
+  const report = await completeOneJob(h);
+  const revision = report.revision;
+  const press = (action, rev) => ({
+    type: 'card.action.trigger', event_id: `evt-${action}-${rev}`, chat_id: 'oc_test',
+    message_id: report.promptMessageId, operator_id: 'ou_member', action_tag: 'button',
+    action_value: JSON.stringify({ action, requestId: report.requestId, revision: rev }),
+  });
+
+  assert.equal(h.engine.enqueueCardAction(press('ignore', revision)), true);
+  await h.engine.tick();
+  const stored = h.state.reports[0];
+  assert.ok(stored.ignored, 'the report records who dismissed it and when');
+  assert.equal(stored.revision, revision + 1);
+  const card = JSON.stringify(h.updates.at(-1));
+  assert.match(card, /已标记为非bug/);
+  assert.ok(!card.includes('"action":"tapd"'), 'the TAPD button is gone');
+  assert.ok(!card.includes('"action":"ignore"'), 'the ignore button is gone');
+
+  assert.equal(h.engine.enqueueCardAction(press('tapd', revision)), false, 'old card revision is refused');
+  assert.equal(h.engine.enqueueCardAction(press('tapd', revision + 1)), false, 'ignored report cannot be filed');
+  assert.equal(h.engine.enqueueCardAction(press('ignore', revision + 1)), false, 'ignore is not repeatable');
+  await h.engine.tick();
+  assert.equal(created.length, 0);
+});

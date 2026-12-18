@@ -38,13 +38,17 @@ test('the start button carries the selection so a not-yet-refreshed card can be 
   });
 });
 
-test('terminal cards disable all controls', () => {
-  for (const status of ['running', 'completed', 'cancelled', 'expired', 'failed', 'interrupted']) {
+test('terminal cards disable all controls except the completion actions', () => {
+  for (const status of ['running', 'cancelled', 'expired', 'failed', 'interrupted']) {
     const nodes = walk(buildQueryCard({ job: { ...job, status }, projects }));
     const controls = nodes.filter((n) => ['button', 'select_static'].includes(n.tag));
     assert.equal(controls.length, 4);
     assert.ok(controls.every((n) => n.disabled));
   }
+  const completed = walk(buildQueryCard({ job: { ...job, status: 'completed' }, projects }));
+  const controls = completed.filter((n) => ['button', 'select_static'].includes(n.tag));
+  assert.equal(controls.length, 5);
+  assert.deepEqual(controls.filter((n) => !n.disabled).map((n) => n.name), ['ignore']);
 });
 
 test('a finished card does not claim the request is closed, but a closed one still does', () => {
@@ -96,10 +100,33 @@ test('a completed card offers the TAPD submit button only when the project has a
   assert.ok(!without.some((node) => node.name === 'tapd'), 'no workspace, no button');
 });
 
-test('only the awaiting card keeps start and cancel live, the TAPD button is separate', () => {
+test('only the awaiting card keeps start and cancel live, the completion actions are separate', () => {
   const nodes = walk(buildQueryCard({ job: { ...job, ...done }, projects, tapd: tapdEntry }));
   const controls = nodes.filter((node) => ['button', 'select_static'].includes(node.tag));
-  assert.equal(controls.filter((node) => node.disabled).length, controls.length - 1, 'everything but tapd is disabled');
+  const enabled = controls.filter((node) => !node.disabled).map((node) => node.name);
+  assert.deepEqual(enabled, ['tapd', 'ignore']);
+});
+
+test('the result card offers a not-a-bug button under TAPD and removes both once ignored', () => {
+  const resultJob = { ...job, ...done, resultText: '【结论】配置缺失' };
+  const nodes = walk(buildResultCard({ job: resultJob, projects, tapd: tapdEntry }));
+  const tapd = nodes.find((node) => node.tag === 'button' && node.name === 'tapd');
+  const ignore = nodes.find((node) => node.tag === 'button' && node.name === 'ignore');
+  assert.ok(tapd && ignore);
+  assert.equal(ignore.text.content, '非bug，可忽略');
+  assert.equal(ignore.disabled, false);
+  assert.deepEqual(ignore.behaviors[0].value, { requestId: 'request-1', revision: 3, action: 'ignore' });
+  assert.ok(nodes.indexOf(ignore) > nodes.indexOf(tapd), 'the ignore button sits below the TAPD button');
+
+  const noTapd = walk(buildResultCard({ job: resultJob, projects }));
+  assert.ok(noTapd.some((node) => node.tag === 'button' && node.name === 'ignore'), 'ignore works without a TAPD workspace');
+  assert.ok(!noTapd.some((node) => node.tag === 'button' && node.name === 'tapd'));
+
+  const ignored = walk(buildResultCard({
+    job: { ...resultJob, ignored: { at: 1, by: 'ou_member' } }, projects, tapd: tapdEntry,
+  }));
+  assert.ok(!ignored.some((node) => node.tag === 'button' && (node.name === 'tapd' || node.name === 'ignore')));
+  assert.ok(ignored.some((node) => node.tag === 'div' && node.text?.content.includes('已标记为非bug')));
 });
 
 test('a submitted card shows the ticket link instead of the button', () => {
